@@ -13,6 +13,7 @@ test('reads a launch, keeping the task as typed', async () => {
 test('reads status, stop and help', async () => {
   expect(parse('')).toEqual({ kind: 'help' })
   expect(parse('status')).toEqual({ kind: 'status' })
+  expect(parse('panel')).toEqual({ kind: 'panel' })
   expect(parse('stop')).toEqual({ kind: 'stop' })
   expect(parse('stop 2')).toEqual({ kind: 'stop', id: 2 })
 })

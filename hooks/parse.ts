@@ -1,6 +1,7 @@
 export type RunnersCommand =
   | { kind: 'help' }
   | { kind: 'status' }
+  | { kind: 'panel' }
   | { kind: 'stop'; id?: number }
   | { kind: 'launch'; count: number; task: string }
   | { kind: 'error'; message: string }
@@ -10,6 +11,7 @@ export const parse = (args: string): RunnersCommand => {
   const text = args.trim()
   if (text === '' || text === 'help') return { kind: 'help' }
   if (text === 'status') return { kind: 'status' }
+  if (text === 'panel') return { kind: 'panel' }
 
   const stop = /^stop(?:\s+(\S+))?$/.exec(text)
   if (stop) {

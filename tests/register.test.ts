@@ -1,4 +1,4 @@
-import type { On } from 'claude-code'
+import type { AgentInfo, On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
@@ -31,19 +31,23 @@ type World = {
 
 /** Stands for the engine beneath the mod, and records what the mod asked of it. */
 const engine = (on: On, world: World = {}) => {
-  const seen = { spawned: [] as { prompt: string; cwd?: string }[], stopped: [] as string[], released: [] as string[], isolated: [] as string[], runners: [] as Runner[] }
+  const seen = { spawned: [] as { prompt: string; cwd?: string }[], stopped: [] as string[], released: [] as string[], isolated: [] as string[], runners: [] as Runner[], version: 0, agents: [] as AgentInfo[] }
   mock.clock(on, { now: 1000 })
-  let version = 0
-  on('state.get', () => ({ value: { value: { shape: 'runners-1', value: seen.runners }, version } }))
-  on('state.set', (_, e) => {
-    if (e.ifVersion !== undefined && e.ifVersion !== version) return { value: { isSet: false, version } }
+  on('state.get', { key: 'runners' }, () => ({
+    value: { value: { shape: 'runners-2', value: seen.runners }, version: seen.version },
+  }))
+  on('state.set', { key: 'runners' }, (_, e) => {
+    if (e.ifVersion !== undefined && e.ifVersion !== seen.version) {
+      return { value: { isSet: false, version: seen.version } }
+    }
     seen.runners = (e.value as { value: Runner[] }).value
-    version += 1
-    return { value: { isSet: true, version } }
+    seen.version += 1
+    return { value: { isSet: true, version: seen.version } }
   })
   on('session.cwd', () => ({ value: '/repo' }))
   on('agent.limits', () => ({ value: { concurrent: 64, depth: 5, isBackgroundEnabled: true } }))
-  on('agent.list', () => ({ value: [] }))
+  on('agent.list', () => ({ value: seen.agents }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
   on('process.run', () => ({
     value: {
       exitCode: world.isGit === false ? 128 : 0,
@@ -90,8 +94,9 @@ const engine = (on: On, world: World = {}) => {
  */
 const launched = async ($: Engine, seen: ReturnType<typeof engine>, args: string) => {
   const answer = await $.command.run(run(args))
-  seen.runners = seen.runners.map(({ id, title, startedAt }) => ({
+  seen.runners = seen.runners.map(({ id, batch, title, startedAt }) => ({
     id,
+    batch,
     title,
     startedAt,
     status: 'running',
@@ -189,4 +194,60 @@ test('needs a git repository', async ($, on) => {
   const seen = engine(on, { isGit: false })
   expect((await $.command.run(run('2 tidy'))).text).toContain('git repository')
   expect(seen.spawned.length).toBe(0)
+})
+
+const agent = (id: number, tokenCount: number, usd: number): AgentInfo => ({
+  id: `agent-${id}`,
+  description: '',
+  type: 'general-purpose',
+  status: 'running',
+  kind: 'local_agent',
+  taskStatus: 'running',
+  label: '',
+  startTime: 0,
+  cwd: '/',
+  model: 'claude-opus-5-6',
+  tokenCount,
+  tokenSamples: [],
+  cost: { usd },
+  hasRow: true,
+})
+
+const PANE = {
+  plugin: 'orchestrator-runners',
+  component: 'Pane',
+  requestId: 'orchestrator-runners',
+  props: {
+    title: 'Runners',
+    isFocused: false,
+    bodyColumns: 60,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 30 },
+    view: {},
+  },
+} as const
+
+for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+  test(`the panel shows each runner live, and stops one, on ${surface}`, async ($, on) => {
+    const seen = engine(on)
+    await launched($, seen, '2 tidy the code')
+    seen.agents = [agent(1, 40_200, 0.36), agent(2, 900, 0.004)]
+    await $.command.run(run('status'))
+
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ type: 'Text', text: /opus-5-6 · 40.2k tokens · 0:00 · ~\$0.36/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /900 tokens · 0:00 · <\$0.01/ })).toBeDefined()
+    await ui.press({ key: 'stop-2' })
+    expect(seen.stopped).toEqual(['agent-2'])
+    await ui.unmount()
+  })
+}
+
+test('keeps the last figures of an agent the engine forgot', async ($, on) => {
+  const seen = engine(on)
+  await launched($, seen, '1 tidy the code')
+  seen.agents = [agent(1, 40_200, 0.36)]
+  await $.turn.complete(turnEnd('agent-1', 'Done.'))
+  seen.agents = []
+  expect((await $.command.run(run('status'))).text).toContain('40.2k tokens · 0:00 · ~$0.36')
 })
