@@ -1,8 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Language, Runner } from '../types'
-import { facts, isActive, statusText, totals, totalsText } from './format'
+import type { Language, Runner, Spending } from '../types'
+import { addSample, byModel, chart, meter, perMinute, timeLeft } from './burn'
+import { dollars, facts, isActive, modelName, span, statusText, tokens, totals, totalsText } from './format'
 import { parse } from './parse'
 import { SPLIT_SCHEMA, readParts, runnerPrompt, splitPrompt } from './split'
 import type { Part } from './split'
@@ -12,6 +13,13 @@ import { textFor } from './text'
 // Change the tag when a Runner's fields change: it declines older stored values.
 const runners = atom({ plugin: 'orchestrator-runners', key: 'runners' } as const, [], {
   shape: 'runners-2',
+})
+const samples = atom({ plugin: 'orchestrator-runners', key: 'samples' } as const, [], {
+  shape: 'samples-1',
+})
+const noSpending: Spending = { limits: [] }
+const spending = atom({ plugin: 'orchestrator-runners', key: 'spending' } as const, noSpending, {
+  shape: 'spending-1',
 })
 const shownAt = atom({ plugin: 'orchestrator-runners', key: 'now' } as const, 0)
 const hiddenBatch = atom({ plugin: 'orchestrator-runners', key: 'hiddenBatch' } as const, 0)
@@ -35,14 +43,17 @@ const COLOR = {
 } as const
 
 const PANE = 'orchestrator-runners'
-const openPanel = ($: EngineInterface) => $.ui.open({ id: PANE, title: 'Runners' })
+const openPanel = async ($: EngineInterface) => {
+  await refresh($)
+  return $.ui.open({ id: PANE, title: 'Runners' })
+}
 
 const patch = ($: EngineInterface, id: number, change: Partial<Runner>) =>
   update($, runners, list =>
     list.map(one => (one.id === id ? { ...one, ...change } : one)),
   )
 
-/** Copies each agent's model, tokens and cost onto its runner, and moves the shown time on. */
+/** Reads what every runner and the session have used, and moves the shown time on. */
 const refresh = async ($: EngineInterface) => {
   const agents = new Map((await $.agent.list()).map(one => [one.id, one]))
   const now = await $.clock.now()
@@ -56,6 +67,20 @@ const refresh = async ($: EngineInterface) => {
         tokens: Math.max(agent.tokenCount, one.tokens ?? 0),
         usd: agent.cost?.usd ?? one.usd,
       }
+    }),
+  )
+  const { cost, rateLimits } = await $.session.usage()
+  await update($, spending, () => ({
+    usd: cost?.usd,
+    limits: rateLimits.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt })),
+  }))
+  const sum = totals(await read($, runners), now)
+  await update($, samples, list =>
+    addSample(list, {
+      at: now,
+      tokens: sum.tokens,
+      usd: sum.usd,
+      limits: Object.fromEntries(rateLimits.map(one => [one.kind, one.percentUsed])),
     }),
   )
   await update($, shownAt, () => now)
@@ -101,14 +126,20 @@ const split = async (
   const t = await texts($)
   if (count === 1) return [{ title: task.slice(0, 40), prompt: task }]
   const files = await $.process.run(['git', 'ls-files'], { cwd })
-  const reply = await $.model.complete({
-    model: 'sonnet',
-    prompt: splitPrompt(count, task, files.stdout.split('\n').filter(Boolean)),
-    schema: SPLIT_SCHEMA,
-    maxTokens: 8000,
-  })
-  if (!reply.isAnswered) return t.splitFailed(reply.reason)
-  return readParts(reply.text, count) ?? t.splitUnusable
+  const prompt = splitPrompt(count, task, files.stdout.split('\n').filter(Boolean))
+  // A reply that leaves work out is asked for once more, then refused.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const reply = await $.model.complete({
+      model: 'sonnet',
+      prompt,
+      schema: SPLIT_SCHEMA,
+      maxTokens: 8000,
+    })
+    if (!reply.isAnswered) return t.splitFailed(reply.reason)
+    const parts = readParts(reply.text, count)
+    if (parts) return parts
+  }
+  return t.splitUnusable
 }
 
 const start = async (
@@ -156,7 +187,7 @@ const launch = async (
   const limit = Math.min(max, concurrent)
   const active = (await read($, runners)).filter(isActive).length
   if (active + count > limit) {
-    return t.limit(limit, active)
+    return t.tooMany(limit, active)
   }
 
   const cwd = await $.session.cwd()
@@ -320,7 +351,7 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Progress, Text } = $.ui.resolve(e)
+    const { Box, Button, Text } = $.ui.resolve(e)
     const chosen = await read($, language)
     const t = textFor(chosen)
     const languageSwitch = (
@@ -343,42 +374,108 @@ export const register: Register = (on, options) => {
 
     const sum = totals(list, now)
     const most = Math.max(1, ...list.map(one => one.tokens ?? 0))
+    const readings = await read($, samples)
+    const { usd, limits } = await read($, spending)
+    const isWorking = sum.active > 0
+    const tokenPace = isWorking ? perMinute(readings, 'tokens', now) : undefined
+    const usdPace = isWorking ? perMinute(readings, 'usd', now) : undefined
+    const models = byModel(list)
+    const burnNote =
+      models.length > 1
+        ? models
+            .map(one => `${modelName(one.model)} ${Math.round((one.tokens / sum.tokens) * 100)}%`)
+            .join(' · ')
+        : t.burnWindow
+    const money = [
+      usd !== undefined && t.session(dollars(t, usd)),
+      usdPace !== undefined && t.perHour(dollars(t, usdPace * 60)),
+    ].filter(Boolean)
+    const limitLines = limits.map(({ kind, percentUsed, resetsAt }) => {
+      const resetsIn = resetsAt === undefined ? undefined : Date.parse(resetsAt) - now
+      const left = isWorking ? timeLeft(readings, kind) : undefined
+      return {
+        text: t.limit(
+          t.shortLimits[kind] ?? kind,
+          Math.round(percentUsed),
+          resetsIn !== undefined && resetsIn > 0 ? span(resetsIn) : undefined,
+        ),
+        warning:
+          left !== undefined && (resetsIn === undefined || left < resetsIn)
+            ? t.runsOut(t.limits[kind] ?? kind, span(left))
+            : undefined,
+      }
+    })
+    // Without the blank line, a warning leaves the panel as short as it was.
+    const hasWarning = limitLines.some(one => one.warning !== undefined)
+    // The latest launch first, and its runners in order.
+    const ordered = [...list].sort((a, b) => b.batch - a.batch || a.id - b.id)
+
     return (
-      <Box flexDirection="column" rowGap={1}>
+      <Box flexDirection="column" rowGap={hasWarning ? 0 : 1}>
         <Box flexDirection="column">
           <Box justifyContent="space-between" gap={2}>
-            <Text bold>
-              {t.counts(sum.active, sum.ended)}
-            </Text>
+            <Text bold>{t.counts(sum.active, sum.ended)}</Text>
             <Box gap={1} flexShrink={0}>
               {sum.active > 0 && <Button key="stop-all" label={t.stopAll} onPress={() => stop($)} />}
               {languageSwitch}
             </Box>
           </Box>
-          <Text dimColor>{totalsText(t, sum)}</Text>
-        </Box>
-        {[...list].reverse().map(runner => (
-          <Box flexDirection="column">
-            <Box justifyContent="space-between" gap={2}>
-              <Text bold wrap="truncate-end">
-                {runner.id} {runner.title}
-              </Text>
-              <Box gap={1} flexShrink={0}>
-                <Text color={COLOR[runner.status]}>{t.status[runner.status]}</Text>
-                {runner.status === 'running' && (
-                  <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
-                )}
-              </Box>
+          <Text wrap="wrap">
+            {totalsText(t, sum)}
+            {tokenPace !== undefined && ` · ${t.perMinute(tokens(t, Math.round(tokenPace)))}`}
+          </Text>
+          {money.length > 0 && <Text wrap="wrap">{money.join(' · ')}</Text>}
+          <Text dimColor={limits.length === 0} wrap="wrap">
+            {limits.length === 0 ? t.noLimits : limitLines.map(one => one.text).join(' · ')}
+          </Text>
+          {limitLines.map(
+            one =>
+              one.warning !== undefined && (
+                <Text color="warning" wrap="wrap">
+                  {one.warning}
+                </Text>
+              ),
+          )}
+          <Box gap={1}>
+            <Text>{t.burn}</Text>
+            <Box mono flexShrink={0}>
+              <Text color="claude">{chart(readings, now, 30, 1)[0]}</Text>
             </Box>
-            <Text wrap="truncate-end">{facts(t, runner, now)}</Text>
-            <Progress label={t.tokensOf(runner.id)} value={(runner.tokens ?? 0) / most} valueText="" />
-            {runner.status === 'failed' && runner.note !== undefined && (
-              <Text color="error" wrap="wrap">
-                {runner.note.split('\n')[0]}
-              </Text>
-            )}
+            <Text dimColor wrap="truncate-end">
+              {burnNote}
+            </Text>
           </Box>
-        ))}
+        </Box>
+        <Box flexDirection="column" rowGap={e.surface === 'terminal' ? 0 : 1}>
+          {ordered.map(runner => (
+            <Box flexDirection="column">
+              <Box justifyContent="space-between" gap={2}>
+                <Text bold wrap="truncate-end">
+                  {runner.id} {runner.title}
+                </Text>
+                <Box gap={1} flexShrink={0}>
+                  <Text color={COLOR[runner.status]}>{t.status[runner.status]}</Text>
+                  {runner.status === 'running' && (
+                    <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
+                  )}
+                </Box>
+              </Box>
+              <Box gap={1}>
+                <Box mono flexShrink={0}>
+                  <Text color="claude">{meter((runner.tokens ?? 0) / most, 10)}</Text>
+                </Box>
+                <Text dimColor wrap="truncate-end">
+                  {facts(t, runner, now)}
+                </Text>
+              </Box>
+              {runner.status === 'failed' && runner.note !== undefined && (
+                <Text color="error" wrap="wrap">
+                  {runner.note.split('\n')[0]}
+                </Text>
+              )}
+            </Box>
+          ))}
+        </Box>
       </Box>
     )
   })

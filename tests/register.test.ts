@@ -1,4 +1,4 @@
-import type { AgentInfo, On } from 'claude-code'
+import type { AgentInfo, On, SessionUsage } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
@@ -27,12 +27,21 @@ type World = {
   denySpawn?: boolean
   denyStop?: boolean
   keepsWork?: boolean
+  /** How many of the first splits leave a deliverable out. */
+  badSplits?: number
 }
 
 /** Stands for the engine beneath the mod, and records what the mod asked of it. */
 const engine = (on: On, world: World = {}) => {
-  const seen = { spawned: [] as { prompt: string; cwd?: string }[], stopped: [] as string[], released: [] as string[], isolated: [] as string[], runners: [] as Runner[], version: 0, agents: [] as AgentInfo[], stored: [] as unknown[] }
-  mock.clock(on, { now: 1000 })
+  const seen = { spawned: [] as { prompt: string; cwd?: string }[], stopped: [] as string[], released: [] as string[], isolated: [] as string[], runners: [] as Runner[], version: 0, splits: 0, agents: [] as AgentInfo[], stored: [] as unknown[] }
+  const clock = mock.clock(on, { now: 1000 })
+  const usage = {
+    startedAt: 0,
+    context: {} as SessionUsage['context'],
+    rateLimits: [] as SessionUsage['rateLimits'],
+    cost: { usd: 0 },
+  }
+  on('session.usage', () => ({ value: usage }))
   on('state.get', { key: 'runners' }, () => ({
     value: { value: { shape: 'runners-2', value: seen.runners }, version: seen.version },
   }))
@@ -65,7 +74,15 @@ const engine = (on: On, world: World = {}) => {
     value: {
       isAnswered: true as const,
       text: JSON.stringify({
-        parts: Array.from({ length: world.parts ?? 2 }, (_, i) => ({ title: `Part ${i + 1}`, prompt: `Do ${i + 1}` })),
+        deliverables: Array.from(
+          { length: (world.parts ?? 2) + ((world.badSplits ?? 0) > seen.splits++ ? 1 : 0) },
+          (_, i) => `d${i}`,
+        ),
+        parts: Array.from({ length: world.parts ?? 2 }, (_, i) => ({
+          title: `Part ${i + 1}`,
+          prompt: `Do ${i + 1}`,
+          covers: [i],
+        })),
       }),
       usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
     },
@@ -89,7 +106,7 @@ const engine = (on: On, world: World = {}) => {
     return { result: { message: 'stopped', task_id: e.task_id ?? '', task_type: 'local_agent' } }
   })
   on('turn.complete', (_, e) => ({ text: e.answer }))
-  return seen
+  return Object.assign(seen, { clock, usage })
 }
 
 /**
@@ -191,7 +208,7 @@ test('holds to the limit, counting active runners', { options: { maxRunners: 3 }
 test('says so when the task gives fewer parts, or changes are uncommitted', async ($, on) => {
   engine(on, { isDirty: true })
   const { text } = await $.command.run(run('4 tidy the code'))
-  expect(text).toContain('2 runners started')
+  expect(text).toContain('Runners started: 2')
   expect(text).toContain('uncommitted')
 })
 
@@ -306,4 +323,53 @@ test('the band sums the last launch, and hides once it ended', async ($, on) => 
   await ui.press({ key: 'hide' })
   expect(await ui.find({ key: 'panel' })).toBe(undefined)
   await ui.unmount()
+})
+
+test('the panel shows the burn, the costs, and a limit about to run out', async ($, on) => {
+  const seen = engine(on)
+  const resetsAt = new Date(1000 + 130 * 60_000).toISOString()
+  seen.usage.rateLimits = [{ kind: 'five_hour', percentUsed: 80, resetsAt }]
+  await launched($, seen, '2 tidy the code')
+  seen.agents = [agent(1, 0, 0), agent(2, 0, 0)]
+  await $.command.run(run('status'))
+  await seen.clock.advance(60_000)
+  seen.agents = [agent(1, 45_000, 0.3), agent(2, 15_000, 0.1)]
+  seen.usage.rateLimits = [{ kind: 'five_hour', percentUsed: 82, resetsAt }]
+  seen.usage.cost = { usd: 0.52 }
+  await $.command.run(run('status'))
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  for (const text of [
+    /60.0k\/min/,
+    /Session cost ~\$0.52 · runners ~\$24.00\/h/,
+    /last 5 min/,
+    /Session limit: 82% \(resets in 2 h 9 min\)/,
+    /^█{10}$/,
+    /^███░{7}$/,
+    /At this pace the session limit runs out in about 9 min/,
+  ]) {
+    expect(await ui.find({ type: 'Text', text })).toBeDefined()
+  }
+  await ui.unmount()
+})
+
+test('says so when there are no limits to show', async ($, on) => {
+  const seen = engine(on)
+  await launched($, seen, '1 tidy the code')
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /reported no limits/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('asks again for a split that leaves work out, then starts nothing', async ($, on) => {
+  const seen = engine(on, { badSplits: 1 })
+  await $.command.run(run('2 tidy the code'))
+  expect(seen.splits).toBe(2)
+  expect(seen.spawned.length).toBe(2)
+})
+
+test('starts no runner when every split leaves work out', async ($, on) => {
+  const seen = engine(on, { badSplits: 2 })
+  expect((await $.command.run(run('2 tidy the code'))).text).toContain('leaving work out')
+  expect(seen.spawned.length).toBe(0)
 })
