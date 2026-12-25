@@ -331,10 +331,11 @@ test('the panel shows the burn, the costs, and a limit about to run out', async 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   for (const text of [
     /60.0k\/min/,
-    /~\$0.52/,
+    /Session ~\$0.52 · runners ~\$24.00\/h/,
     /Runners ~\$0.40 · Conversation ~\$0.12/,
-    /~\$24.00 an hour/,
-    /resets in 2 h 9 min/,
+    /5 h: 82% \(resets in 2 h 9 min\)/,
+    /^█{10}$/,
+    /^███░{7}$/,
     /At this pace the 5-hour limit runs out in about 9 min/,
   ]) {
     expect(await ui.find({ type: 'Text', text })).toBeDefined()

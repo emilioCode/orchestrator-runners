@@ -28,14 +28,17 @@ const at = (samples: readonly Sample[], figure: Figure, time: number): number =>
   return left[figure] + (right[figure] - left[figure]) * share
 }
 
-/** What was spent a minute over the last minute; undefined before five seconds of readings. */
+/**
+ * What was spent a minute over the last minute. Undefined before half a minute of
+ * readings: every runner loads its context at once, which would read as its pace.
+ */
 export const perMinute = (
   samples: readonly Sample[],
   figure: Figure,
   now: number,
 ): number | undefined => {
   const from = Math.max(samples[0]?.at ?? now, now - 60_000)
-  if (now - from < EVERY) return undefined
+  if (now - from < 30_000) return undefined
   return ((at(samples, figure, now) - at(samples, figure, from)) / (now - from)) * 60_000
 }
 
@@ -90,4 +93,10 @@ export const byModel = (runners: readonly Runner[]): { model: string; tokens: nu
   return [...sums]
     .map(([model, tokens]) => ({ model, tokens }))
     .sort((a, b) => b.tokens - a.tokens)
+}
+
+/** A bar of block characters, `share` of it full; anything above zero shows. */
+export const meter = (share: number, columns: number): string => {
+  const full = share > 0 ? Math.min(columns, Math.max(1, Math.round(share * columns))) : 0
+  return '█'.repeat(full) + '░'.repeat(columns - full)
 }

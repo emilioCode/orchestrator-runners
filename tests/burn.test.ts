@@ -21,7 +21,7 @@ test('keeps five minutes of readings, and always the newest', async () => {
 test('reads the pace of the last minute, not of the whole run', async () => {
   const list = [sample(0, 0), sample(60, 60_000), sample(120, 66_000)]
   expect(perMinute(list, 'tokens', 120_000)).toBe(6000)
-  expect(perMinute([sample(0, 0)], 'tokens', 0)).toBe(undefined)
+  expect(perMinute([sample(0, 0), sample(20, 90_000)], 'tokens', 20_000)).toBe(undefined)
 })
 
 test('draws the busiest stretch at full height', async () => {

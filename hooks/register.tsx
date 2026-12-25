@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Language, Runner, Spending } from '../types'
-import { addSample, byModel, chart, perMinute, timeLeft } from './burn'
+import { addSample, byModel, chart, meter, perMinute, timeLeft } from './burn'
 import { dollars, facts, isActive, modelName, span, statusText, tokens, totals, totalsText } from './format'
 import { parse } from './parse'
 import { SPLIT_SCHEMA, readParts, runnerPrompt, splitPrompt } from './split'
@@ -181,7 +181,7 @@ const launch = async (
   const limit = Math.min(max, concurrent)
   const active = (await read($, runners)).filter(isActive).length
   if (active + count > limit) {
-    return t.limit(limit, active)
+    return t.tooMany(limit, active)
   }
 
   const cwd = await $.session.cwd()
@@ -345,7 +345,7 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Progress, Text } = $.ui.resolve(e)
+    const { Box, Button, Text } = $.ui.resolve(e)
     const chosen = await read($, language)
     const t = textFor(chosen)
     const languageSwitch = (
@@ -374,49 +374,87 @@ export const register: Register = (on, options) => {
     const tokenPace = isWorking ? perMinute(readings, 'tokens', now) : undefined
     const usdPace = isWorking ? perMinute(readings, 'usd', now) : undefined
     const columns = Math.max(10, Math.min(60, e.props.bodyColumns))
-    const limitName = (kind: string) => t.limits[kind] ?? kind
-    const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
+    const money = [
+      usd !== undefined && t.session(dollars(t, usd)),
+      usdPace !== undefined && t.perHour(dollars(t, usdPace * 60)),
+    ].filter(Boolean)
+    const limitLines = limits.map(({ kind, percentUsed, resetsAt }) => {
+      const resetsIn = resetsAt === undefined ? undefined : Date.parse(resetsAt) - now
+      const left = isWorking ? timeLeft(readings, kind) : undefined
+      return {
+        text: t.limit(
+          t.shortLimits[kind] ?? kind,
+          Math.round(percentUsed),
+          resetsIn !== undefined && resetsIn > 0 ? span(resetsIn) : undefined,
+        ),
+        warning:
+          left !== undefined && (resetsIn === undefined || left < resetsIn)
+            ? t.runsOut(t.limits[kind] ?? kind, span(left))
+            : undefined,
+      }
+    })
+    // The latest launch first, and its runners in order.
+    const ordered = [...list].sort((a, b) => b.batch - a.batch || a.id - b.id)
+
     return (
       <Box flexDirection="column" rowGap={1}>
         <Box flexDirection="column">
           <Box justifyContent="space-between" gap={2}>
-            <Text bold>
-              {t.counts(sum.active, sum.ended)}
-            </Text>
+            <Text bold>{t.counts(sum.active, sum.ended)}</Text>
             <Box gap={1} flexShrink={0}>
               {sum.active > 0 && <Button key="stop-all" label={t.stopAll} onPress={() => stop($)} />}
               {languageSwitch}
             </Box>
           </Box>
-          <Text dimColor>{totalsText(t, sum)}</Text>
+          <Text wrap="wrap">
+            {totalsText(t, sum)}
+            {tokenPace !== undefined && ` · ${t.perMinute(tokens(t, Math.round(tokenPace)))}`}
+          </Text>
+          {money.length > 0 && <Text wrap="wrap">{money.join(' · ')}</Text>}
+          <Text dimColor wrap="wrap">
+            {limits.length === 0 ? t.noLimits : limitLines.map(one => one.text).join(' · ')}
+          </Text>
+          {limitLines.map(
+            one =>
+              one.warning !== undefined && (
+                <Text color="warning" wrap="wrap">
+                  {one.warning}
+                </Text>
+              ),
+          )}
         </Box>
-        {[...list].reverse().map(runner => (
-          <Box flexDirection="column">
-            <Box justifyContent="space-between" gap={2}>
-              <Text bold wrap="truncate-end">
-                {runner.id} {runner.title}
-              </Text>
-              <Box gap={1} flexShrink={0}>
-                <Text color={COLOR[runner.status]}>{t.status[runner.status]}</Text>
-                {runner.status === 'running' && (
-                  <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
-                )}
+        <Box flexDirection="column" rowGap={e.surface === 'terminal' ? 0 : 1}>
+          {ordered.map(runner => (
+            <Box flexDirection="column">
+              <Box justifyContent="space-between" gap={2}>
+                <Text bold wrap="truncate-end">
+                  {runner.id} {runner.title}
+                </Text>
+                <Box gap={1} flexShrink={0}>
+                  <Text color={COLOR[runner.status]}>{t.status[runner.status]}</Text>
+                  {runner.status === 'running' && (
+                    <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
+                  )}
+                </Box>
               </Box>
+              <Box gap={1}>
+                <Box mono flexShrink={0}>
+                  <Text color="claude">{meter((runner.tokens ?? 0) / most, 10)}</Text>
+                </Box>
+                <Text dimColor wrap="truncate-end">
+                  {facts(t, runner, now)}
+                </Text>
+              </Box>
+              {runner.status === 'failed' && runner.note !== undefined && (
+                <Text color="error" wrap="wrap">
+                  {runner.note.split('\n')[0]}
+                </Text>
+              )}
             </Box>
-            <Text wrap="truncate-end">{facts(t, runner, now)}</Text>
-            <Progress label={t.tokensOf(runner.id)} value={(runner.tokens ?? 0) / most} valueText="" />
-            {runner.status === 'failed' && runner.note !== undefined && (
-              <Text color="error" wrap="wrap">
-                {runner.note.split('\n')[0]}
-              </Text>
-            )}
-          </Box>
-        ))}
+          ))}
+        </Box>
         <Box flexDirection="column">
-          <Box justifyContent="space-between" gap={2}>
-            <Text bold>{t.burn}</Text>
-            {tokenPace !== undefined && <Text>{t.perMinute(tokens(t, Math.round(tokenPace)))}</Text>}
-          </Box>
+          <Text bold>{t.burn}</Text>
           <Box flexDirection="column" mono width={columns}>
             {chart(readings, now, columns, 3).map(line => (
               <Text color="claude" wrap="clip">
@@ -429,46 +467,18 @@ export const register: Register = (on, options) => {
             </Box>
           </Box>
           {byModel(list).map(one => (
-            <Progress
-              label={modelName(one.model)}
-              value={one.tokens / sum.tokens}
-              valueText={`${tokens(t, one.tokens)} · ${Math.round((one.tokens / sum.tokens) * 100)}%`}
-            />
-          ))}
-        </Box>
-        <Box flexDirection="column">
-          <Box justifyContent="space-between" gap={2}>
-            <Text bold>{t.spending}</Text>
-            <Text dimColor>{t.estimate}</Text>
-          </Box>
-          {usd !== undefined && (
-            <Box flexDirection="column">
-              <Text bold>{dollars(t, usd)}</Text>
-              <Text>{t.costParts(dollars(t, sum.usd), dollars(t, Math.max(0, usd - sum.usd)))}</Text>
-            </Box>
-          )}
-          {usdPace !== undefined && <Text dimColor>{t.perHour(dollars(t, usdPace * 60))}</Text>}
-          {limits.length === 0 && <Text dimColor>{t.noLimits}</Text>}
-          {limits.map(limit => {
-            const resetsIn = limit.resetsAt === undefined ? undefined : Date.parse(limit.resetsAt) - now
-            const left = isWorking ? timeLeft(readings, limit.kind) : undefined
-            const isShort = left !== undefined && (resetsIn === undefined || left < resetsIn)
-            return (
-              <Box flexDirection="column">
-                <Progress
-                  label={capital(limitName(limit.kind))}
-                  value={Math.min(1, limit.percentUsed / 100)}
-                  valueText={`${Math.round(limit.percentUsed)}%`}
-                />
-                {resetsIn !== undefined && resetsIn > 0 && <Text dimColor>{t.resets(span(resetsIn))}</Text>}
-                {isShort && (
-                  <Text color="warning" wrap="wrap">
-                    {t.runsOut(limitName(limit.kind), span(left))}
-                  </Text>
-                )}
+            <Box gap={1}>
+              <Box mono flexShrink={0}>
+                <Text color="claude">{meter(one.tokens / sum.tokens, 10)}</Text>
               </Box>
-            )
-          })}
+              <Text wrap="truncate-end">
+                {modelName(one.model)} · {tokens(t, one.tokens)} · {Math.round((one.tokens / sum.tokens) * 100)}%
+              </Text>
+            </Box>
+          ))}
+          {usd !== undefined && (
+            <Text dimColor>{t.costParts(dollars(t, sum.usd), dollars(t, Math.max(0, usd - sum.usd)))}</Text>
+          )}
         </Box>
       </Box>
     )
