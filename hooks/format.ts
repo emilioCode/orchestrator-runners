@@ -1,12 +1,5 @@
 import type { Runner } from '../types'
-
-export const LABEL = {
-  starting: '… starting',
-  running: '● running',
-  done: '✓ done',
-  failed: '✗ failed',
-  stopped: '■ stopped',
-} as const
+import type { Text } from './text'
 
 export const isActive = (runner: Runner): boolean =>
   runner.status === 'starting' || runner.status === 'running'
@@ -16,23 +9,23 @@ export const elapsed = (ms: number): string => {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 
-export const tokens = (count: number): string =>
-  count < 1000 ? String(count) : `${(count / 1000).toFixed(1)}k`
+export const tokens = (t: Text, count: number): string =>
+  count < 1000 ? String(count) : `${(count / 1000).toFixed(1).replace('.', t.decimal)}k`
 
-export const dollars = (usd: number): string =>
-  usd > 0 && usd < 0.01 ? '<$0.01' : `~$${usd.toFixed(2)}`
+export const dollars = (t: Text, usd: number): string =>
+  (usd > 0 && usd < 0.01 ? '<$0.01' : `~$${usd.toFixed(2)}`).replace('.', t.decimal)
 
 /** `claude-opus-5-6-20261101` reads as `opus-5-6`. */
 export const modelName = (model: string): string =>
   model.replace(/^claude-/, '').replace(/-\d{8}$/, '')
 
 /** Model, tokens, time and cost of one runner; what is not known yet is left out. */
-export const facts = (runner: Runner, now: number): string =>
+export const facts = (t: Text, runner: Runner, now: number): string =>
   [
     runner.model && modelName(runner.model),
-    runner.tokens !== undefined && `${tokens(runner.tokens)} tokens`,
+    runner.tokens !== undefined && `${tokens(t, runner.tokens)} tokens`,
     elapsed((runner.endedAt ?? now) - runner.startedAt),
-    runner.usd !== undefined && dollars(runner.usd),
+    runner.usd !== undefined && dollars(t, runner.usd),
   ]
     .filter(Boolean)
     .join(' · ')
@@ -51,16 +44,16 @@ export const totals = (runners: readonly Runner[], now: number): Totals => ({
         Math.min(...runners.map(one => one.startedAt)),
 })
 
-export const totalsText = (sum: Totals): string =>
-  `${tokens(sum.tokens)} tokens · ${elapsed(sum.ms)} · ${dollars(sum.usd)}`
+export const totalsText = (t: Text, sum: Totals): string =>
+  `${tokens(t, sum.tokens)} tokens · ${elapsed(sum.ms)} · ${dollars(t, sum.usd)}`
 
-export const statusText = (runners: readonly Runner[], now: number): string => {
-  if (runners.length === 0) return 'No runners yet. Try /runners 3 <task>.'
+export const statusText = (t: Text, runners: readonly Runner[], now: number): string => {
+  if (runners.length === 0) return t.none
   return runners
     .map(runner => {
       const lines = [
         `${runner.id}. ${runner.title}`,
-        `   ${LABEL[runner.status]} · ${facts(runner, now)}`,
+        `   ${t.status[runner.status]} · ${facts(t, runner, now)}`,
       ]
       if (runner.worktree) lines.push(`   ${runner.worktree.path}`)
       if (runner.note) lines.push(`   ${runner.note.split('\n')[0]}`)

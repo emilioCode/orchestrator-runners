@@ -31,7 +31,7 @@ type World = {
 
 /** Stands for the engine beneath the mod, and records what the mod asked of it. */
 const engine = (on: On, world: World = {}) => {
-  const seen = { spawned: [] as { prompt: string; cwd?: string }[], stopped: [] as string[], released: [] as string[], isolated: [] as string[], runners: [] as Runner[], version: 0, agents: [] as AgentInfo[] }
+  const seen = { spawned: [] as { prompt: string; cwd?: string }[], stopped: [] as string[], released: [] as string[], isolated: [] as string[], runners: [] as Runner[], version: 0, agents: [] as AgentInfo[], stored: [] as unknown[] }
   mock.clock(on, { now: 1000 })
   on('state.get', { key: 'runners' }, () => ({
     value: { value: { shape: 'runners-2', value: seen.runners }, version: seen.version },
@@ -43,6 +43,10 @@ const engine = (on: On, world: World = {}) => {
     seen.runners = (e.value as { value: Runner[] }).value
     seen.version += 1
     return { value: { isSet: true, version: seen.version } }
+  })
+  on('store.set', (_, e) => {
+    seen.stored.push(e.value)
+    return { value: undefined }
   })
   on('session.cwd', () => ({ value: '/repo' }))
   on('agent.limits', () => ({ value: { concurrent: 64, depth: 5, isBackgroundEnabled: true } }))
@@ -113,6 +117,7 @@ test('registers /runners when the session starts', async ($, on) => {
     names.push(e.name)
     return { value: { command: e.name } }
   })
+  mock.store(on)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   expect(names).toEqual(['runners'])
@@ -250,4 +255,55 @@ test('keeps the last figures of an agent the engine forgot', async ($, on) => {
   await $.turn.complete(turnEnd('agent-1', 'Done.'))
   seen.agents = []
   expect((await $.command.run(run('status'))).text).toContain('40.2k tokens · 0:00 · ~$0.36')
+})
+
+test('the switch in the panel changes the language, and it is remembered', async ($, on) => {
+  const seen = engine(on)
+  await launched($, seen, '2 tidy the code')
+  seen.agents = [agent(1, 40_200, 0.36)]
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /2 active · 0 ended/ })).toBeDefined()
+  await ui.press({ key: 'language' })
+  expect(await ui.find({ type: 'Text', text: /2 activos · 0 terminados/ })).toBeDefined()
+  expect(seen.stored).toEqual(['es'])
+
+  const { text } = await $.command.run(run('status'))
+  expect(text).toContain('● trabajando · opus-5-6 · 40,2k tokens · 0:00 · ~$0,36')
+  expect((await $.command.run(run('lang en'))).text).toContain('English')
+  expect(await ui.find({ type: 'Text', text: /2 active · 0 ended/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('starts in the language of the last session', async ($, on) => {
+  mock.store(on, { language: 'es' })
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect((await $.command.run(run(''))).text).toContain('divide la tarea')
+})
+
+test('the band sums the last launch, and hides once it ended', async ($, on) => {
+  const seen = engine(on)
+  await launched($, seen, '2 tidy the code')
+  seen.agents = [agent(1, 40_000, 0.3), agent(2, 2_000, 0.1)]
+  await $.command.run(run('status'))
+  const band = {
+    plugin: 'orchestrator-runners',
+    component: 'AbovePrompt',
+    requestId: 'band',
+    surface: 'terminal',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 100, scroll: { offset: 0, bodyRows: 10 }, view: {} },
+  } as const
+  let ui = await $.ui.mount(band)
+  expect(await ui.find({ type: 'Text', text: /2 active · 0 ended/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /42.0k tokens · 0:00 · ~\$0.40/ })).toBeDefined()
+  expect(await ui.find({ key: 'hide' })).toBe(undefined)
+
+  // The runners here are the test's own state, whose writes draw nothing again.
+  await ui.unmount()
+  await $.command.run(run('stop'))
+  ui = await $.ui.mount(band)
+  await ui.press({ key: 'hide' })
+  expect(await ui.find({ key: 'panel' })).toBe(undefined)
+  await ui.unmount()
 })

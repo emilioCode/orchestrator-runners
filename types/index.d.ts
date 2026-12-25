@@ -1,3 +1,5 @@
+export type Language = 'en' | 'es'
+
 export type RunnerStatus = 'starting' | 'running' | 'done' | 'failed' | 'stopped'
 
 export type Runner = {
@@ -28,6 +30,8 @@ declare module 'claude-code' {
       now: number
       /** The last launch whose band the person hid. */
       hiddenBatch: number
+      /** Kept in the mod's store too, for the next sessions. */
+      language: Language
     }
   }
 }

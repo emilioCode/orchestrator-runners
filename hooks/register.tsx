@@ -1,18 +1,13 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Runner } from '../types'
-import { LABEL, facts, isActive, statusText, totals, totalsText } from './format'
+import type { Language, Runner } from '../types'
+import { facts, isActive, statusText, totals, totalsText } from './format'
 import { parse } from './parse'
 import { SPLIT_SCHEMA, readParts, runnerPrompt, splitPrompt } from './split'
 import type { Part } from './split'
+import { textFor } from './text'
 
-const HELP = [
-  '/runners <N> <task>   split the task and launch N runners',
-  '/runners status       show every runner',
-  '/runners panel        open the live panel',
-  '/runners stop [id]    stop one runner, or all of them',
-].join('\n')
 
 // Change the tag when a Runner's fields change: it declines older stored values.
 const runners = atom({ plugin: 'orchestrator-runners', key: 'runners' } as const, [], {
@@ -20,6 +15,16 @@ const runners = atom({ plugin: 'orchestrator-runners', key: 'runners' } as const
 })
 const shownAt = atom({ plugin: 'orchestrator-runners', key: 'now' } as const, 0)
 const hiddenBatch = atom({ plugin: 'orchestrator-runners', key: 'hiddenBatch' } as const, 0)
+
+const language = atom({ plugin: 'orchestrator-runners', key: 'language' } as const, 'en')
+
+// The texts of the chosen language. Read while drawing, it draws again on a change.
+const texts = async ($: EngineInterface) => textFor(await read($, language))
+
+const speak = async ($: EngineInterface, chosen: Language) => {
+  await update($, language, () => chosen)
+  await $.store.set('language', chosen)
+}
 
 const COLOR = {
   starting: 'inactive',
@@ -93,6 +98,7 @@ const split = async (
   task: string,
   cwd: string,
 ): Promise<Part[] | string> => {
+  const t = await texts($)
   if (count === 1) return [{ title: task.slice(0, 40), prompt: task }]
   const files = await $.process.run(['git', 'ls-files'], { cwd })
   const reply = await $.model.complete({
@@ -101,8 +107,8 @@ const split = async (
     schema: SPLIT_SCHEMA,
     maxTokens: 8000,
   })
-  if (!reply.isAnswered) return `Could not split the task (${reply.reason}).`
-  return readParts(reply.text, count) ?? 'Could not split the task: the reply was not usable.'
+  if (!reply.isAnswered) return t.splitFailed(reply.reason)
+  return readParts(reply.text, count) ?? t.splitUnusable
 }
 
 const start = async (
@@ -111,6 +117,7 @@ const start = async (
   prompt: string,
   cwd: string,
 ) => {
+  const t = await texts($)
   const fail = (note: string) =>
     $.clock.now().then(endedAt => patch($, runner.id, { status: 'failed', note, endedAt }))
   try {
@@ -122,7 +129,7 @@ const start = async (
 
     const agent = await $.agent.spawn({ prompt, description: runner.title, cwd: path })
     if (agent.deny !== undefined || !agent.agentId) {
-      await fail(agent.deny ?? 'The subagent did not start.')
+      await fail(agent.deny ?? t.notStarted)
       return await tidy($, runner.id)
     }
     await patch($, runner.id, {
@@ -143,12 +150,13 @@ const launch = async (
   max: number,
   isDocked: boolean,
 ) => {
+  const t = await texts($)
   const { concurrent, isBackgroundEnabled } = await $.agent.limits()
-  if (!isBackgroundEnabled) return 'This session cannot run subagents in the background.'
+  if (!isBackgroundEnabled) return t.noBackground
   const limit = Math.min(max, concurrent)
   const active = (await read($, runners)).filter(isActive).length
   if (active + count > limit) {
-    return `The limit is ${limit} runners at once and ${active} are active.`
+    return t.limit(limit, active)
   }
 
   const cwd = await $.session.cwd()
@@ -157,7 +165,7 @@ const launch = async (
     ['git', 'status', '--porcelain', '--', ':/', ':(top,exclude).claude/worktrees'],
     { cwd },
   )
-  if (git.exitCode !== 0) return 'Runners need a git repository: each one works in its own worktree.'
+  if (git.exitCode !== 0) return t.noGit
 
   const parts = await split($, count, task, cwd)
   if (typeof parts === 'string') return parts
@@ -187,21 +195,22 @@ const launch = async (
 
   const ids = new Set(fresh.map(one => one.id))
   const now = (await read($, runners)).filter(one => ids.has(one.id))
-  const lines = [statusText(now, await $.clock.now())]
+  const lines = [statusText(t, now, await $.clock.now())]
   if (parts.length < count) {
-    lines.push(`The task divided into ${parts.length} parts, so ${parts.length} runners started.`)
+    lines.push(t.fewerParts(parts.length))
   }
   if (git.stdout.trim() !== '') {
-    lines.push('Your uncommitted changes are not in the runners\' copies: they start from the last commit.')
+    lines.push(t.uncommitted)
   }
   return lines.join('\n\n')
 }
 
 const stop = async ($: EngineInterface, id?: number) => {
+  const t = await texts($)
   const list = await read($, runners)
-  if (id !== undefined && !list.some(one => one.id === id)) return `There is no runner ${id}.`
+  if (id !== undefined && !list.some(one => one.id === id)) return t.noRunner(id)
   const targets = list.filter(one => one.status === 'running' && (id === undefined || one.id === id))
-  if (targets.length === 0) return id === undefined ? 'No runner is running.' : `Runner ${id} is not running.`
+  if (targets.length === 0) return id === undefined ? t.noneRunning : t.notRunning(id)
 
   const lines = await Promise.all(
     targets.map(async runner => {
@@ -218,11 +227,11 @@ const stop = async ($: EngineInterface, id?: number) => {
               : one,
           ),
         )
-        return `Runner ${runner.id} could not be stopped: ${answer.deny}`
+        return t.stopFailed(runner.id, answer.deny)
       }
       await tidy($, runner.id)
       const kept = (await read($, runners)).find(one => one.id === runner.id)?.worktree
-      return `Runner ${runner.id} stopped.${kept ? ` Its changes are in ${kept.path}` : ''}`
+      return t.stopped(runner.id, kept?.path)
     }),
   )
   return lines.join('\n')
@@ -232,9 +241,12 @@ export const register: Register = (on, options) => {
   const max = Number(options.maxRunners ?? 10)
 
   on('session.start', async ($, e, next) => {
+    const stored = await $.store.get('language')
+    if (stored === 'en' || stored === 'es') await update($, language, () => stored)
+    const t = await texts($)
     await $.command.register({
       name: 'runners',
-      description: 'Run N subagents in parallel, each in its own worktree',
+      description: t.description,
     })
     // A reload drops the timer while the runners go on.
     if ((await read($, runners)).some(isActive)) watch($)
@@ -243,18 +255,22 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: 'runners' }, async ($, e) => {
     const command = parse(e.args)
+    const t = await texts($)
     switch (command.kind) {
       case 'help':
-        return { text: HELP }
+        return { text: t.help }
       case 'error':
-        return { text: `${command.message}\n\n${HELP}` }
+        return { text: `${t.usage[command.error]}\n\n${t.help}` }
       case 'status':
         await refresh($)
-        return { text: statusText(await read($, runners), await $.clock.now()) }
+        return { text: statusText(t, await read($, runners), await $.clock.now()) }
       case 'panel': {
         const { isPlaced } = await openPanel($)
-        return { text: isPlaced ? 'Runners panel opened.' : 'This app cannot show the panel. Use /runners status.' }
+        return { text: isPlaced ? t.panelOpened : t.panelMissing }
       }
+      case 'language':
+        await speak($, command.language)
+        return { text: (await texts($)).language }
       case 'stop':
         return { text: await stop($, command.id) }
       case 'launch':
@@ -286,17 +302,18 @@ export const register: Register = (on, options) => {
     if ((await read($, hiddenBatch)) >= batch && !list.some(isActive)) return next(e)
 
     const { Box, Button, Text } = $.ui.resolve(e)
+    const t = await texts($)
     // Earlier launches have had their say, unless one of their runners still works.
     const sum = totals(list.filter(one => one.batch === batch || isActive(one)), await read($, shownAt))
     return (
       <Box gap={2}>
         <Text bold>
-          {sum.active} active · {sum.ended} ended
+          {t.counts(sum.active, sum.ended)}
         </Text>
-        <Text>{totalsText(sum)}</Text>
+        <Text>{totalsText(t, sum)}</Text>
         <Button key="panel" label="Panel" onPress={() => openPanel($)} />
         {sum.active === 0 && (
-          <Button key="hide" label="Hide" onPress={() => update($, hiddenBatch, () => batch)} />
+          <Button key="hide" label={t.hide} onPress={() => update($, hiddenBatch, () => batch)} />
         )}
       </Box>
     )
@@ -304,9 +321,25 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Progress, Text } = $.ui.resolve(e)
+    const chosen = await read($, language)
+    const t = textFor(chosen)
+    const languageSwitch = (
+      <Button key="language" onPress={() => speak($, chosen === 'en' ? 'es' : 'en')}>
+        <Text bold={chosen === 'en'} dimColor={chosen !== 'en'}>EN</Text>
+        {' | '}
+        <Text bold={chosen === 'es'} dimColor={chosen !== 'es'}>ES</Text>
+      </Button>
+    )
     const list = await read($, runners)
     const now = await read($, shownAt)
-    if (list.length === 0) return <Text dimColor>No runners yet. Try /runners 3 {'<task>'}</Text>
+    if (list.length === 0) {
+      return (
+        <Box flexDirection="column" rowGap={1}>
+          <Text dimColor>{t.none}</Text>
+          <Box>{languageSwitch}</Box>
+        </Box>
+      )
+    }
 
     const sum = totals(list, now)
     const most = Math.max(1, ...list.map(one => one.tokens ?? 0))
@@ -315,11 +348,14 @@ export const register: Register = (on, options) => {
         <Box flexDirection="column">
           <Box justifyContent="space-between" gap={2}>
             <Text bold>
-              {sum.active} active · {sum.ended} ended
+              {t.counts(sum.active, sum.ended)}
             </Text>
-            {sum.active > 0 && <Button key="stop-all" label="Stop all" onPress={() => stop($)} />}
+            <Box gap={1} flexShrink={0}>
+              {sum.active > 0 && <Button key="stop-all" label={t.stopAll} onPress={() => stop($)} />}
+              {languageSwitch}
+            </Box>
           </Box>
-          <Text dimColor>{totalsText(sum)}</Text>
+          <Text dimColor>{totalsText(t, sum)}</Text>
         </Box>
         {[...list].reverse().map(runner => (
           <Box flexDirection="column">
@@ -328,14 +364,14 @@ export const register: Register = (on, options) => {
                 {runner.id} {runner.title}
               </Text>
               <Box gap={1} flexShrink={0}>
-                <Text color={COLOR[runner.status]}>{LABEL[runner.status]}</Text>
+                <Text color={COLOR[runner.status]}>{t.status[runner.status]}</Text>
                 {runner.status === 'running' && (
-                  <Button key={`stop-${runner.id}`} label="Stop" onPress={() => stop($, runner.id)} />
+                  <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
                 )}
               </Box>
             </Box>
-            <Text wrap="truncate-end">{facts(runner, now)}</Text>
-            <Progress label={`Tokens of runner ${runner.id}`} value={(runner.tokens ?? 0) / most} valueText="" />
+            <Text wrap="truncate-end">{facts(t, runner, now)}</Text>
+            <Progress label={t.tokensOf(runner.id)} value={(runner.tokens ?? 0) / most} valueText="" />
             {runner.status === 'failed' && runner.note !== undefined && (
               <Text color="error" wrap="wrap">
                 {runner.note.split('\n')[0]}
