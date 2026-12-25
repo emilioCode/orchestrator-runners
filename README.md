@@ -43,6 +43,7 @@ Click a changed file to see its lines:
 - While there are runners, a band above the prompt sums up their number, tokens, time and cost. The panel opens by itself when it fits beside the conversation.
 - The panel lists five runners a page, with **Previous** and **Next** buttons (keys `p` and `n` while the panel has the focus). Failures of the latest launch come first, then the runners at work, then the ended ones. Blue is working, green is done and red is a failure; the small bars are each runner's recent pace.
 - Click a runner to see the files it read, edited, created and deleted, with lines added and removed; `b` goes back. Click a changed file to see its lines, added in green and removed in red, updated while the runner works. Changes come from git, so they include those made by shell commands; reads are only those made with the `Read` tool.
+- **Tree** (key `v`) shows the runners as branches of the orchestrator, with the file each one last read or wrote. Click a runner to unfold its files there, and a changed file to see its lines. **List** goes back, and your choice is remembered.
 - If two runners change the same file, the panel and `status` warn you before you merge their work.
 - Each runner works in its own git worktree, starting from your **last commit**: uncommitted changes are not included.
 - The mod never commits or merges anything into your branch. A worktree with changes is kept and `status` shows its path; one without changes is removed.
