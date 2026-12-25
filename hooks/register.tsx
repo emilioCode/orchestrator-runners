@@ -126,14 +126,20 @@ const split = async (
   const t = await texts($)
   if (count === 1) return [{ title: task.slice(0, 40), prompt: task }]
   const files = await $.process.run(['git', 'ls-files'], { cwd })
-  const reply = await $.model.complete({
-    model: 'sonnet',
-    prompt: splitPrompt(count, task, files.stdout.split('\n').filter(Boolean)),
-    schema: SPLIT_SCHEMA,
-    maxTokens: 8000,
-  })
-  if (!reply.isAnswered) return t.splitFailed(reply.reason)
-  return readParts(reply.text, count) ?? t.splitUnusable
+  const prompt = splitPrompt(count, task, files.stdout.split('\n').filter(Boolean))
+  // A reply that leaves work out is asked for once more, then refused.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const reply = await $.model.complete({
+      model: 'sonnet',
+      prompt,
+      schema: SPLIT_SCHEMA,
+      maxTokens: 8000,
+    })
+    if (!reply.isAnswered) return t.splitFailed(reply.reason)
+    const parts = readParts(reply.text, count)
+    if (parts) return parts
+  }
+  return t.splitUnusable
 }
 
 const start = async (
@@ -373,7 +379,13 @@ export const register: Register = (on, options) => {
     const isWorking = sum.active > 0
     const tokenPace = isWorking ? perMinute(readings, 'tokens', now) : undefined
     const usdPace = isWorking ? perMinute(readings, 'usd', now) : undefined
-    const columns = Math.max(10, Math.min(60, e.props.bodyColumns))
+    const models = byModel(list)
+    const burnNote =
+      models.length > 1
+        ? models
+            .map(one => `${modelName(one.model)} ${Math.round((one.tokens / sum.tokens) * 100)}%`)
+            .join(' · ')
+        : t.burnWindow
     const money = [
       usd !== undefined && t.session(dollars(t, usd)),
       usdPace !== undefined && t.perHour(dollars(t, usdPace * 60)),
@@ -393,11 +405,13 @@ export const register: Register = (on, options) => {
             : undefined,
       }
     })
+    // Without the blank line, a warning leaves the panel as short as it was.
+    const hasWarning = limitLines.some(one => one.warning !== undefined)
     // The latest launch first, and its runners in order.
     const ordered = [...list].sort((a, b) => b.batch - a.batch || a.id - b.id)
 
     return (
-      <Box flexDirection="column" rowGap={1}>
+      <Box flexDirection="column" rowGap={hasWarning ? 0 : 1}>
         <Box flexDirection="column">
           <Box justifyContent="space-between" gap={2}>
             <Text bold>{t.counts(sum.active, sum.ended)}</Text>
@@ -422,6 +436,15 @@ export const register: Register = (on, options) => {
                 </Text>
               ),
           )}
+          <Box gap={1}>
+            <Text>{t.burn}</Text>
+            <Box mono flexShrink={0}>
+              <Text color="claude">{chart(readings, now, 30, 1)[0]}</Text>
+            </Box>
+            <Text dimColor wrap="truncate-end">
+              {burnNote}
+            </Text>
+          </Box>
         </Box>
         <Box flexDirection="column" rowGap={e.surface === 'terminal' ? 0 : 1}>
           {ordered.map(runner => (
@@ -452,33 +475,6 @@ export const register: Register = (on, options) => {
               )}
             </Box>
           ))}
-        </Box>
-        <Box flexDirection="column">
-          <Text bold>{t.burn}</Text>
-          <Box flexDirection="column" mono width={columns}>
-            {chart(readings, now, columns, 3).map(line => (
-              <Text color="claude" wrap="clip">
-                {line}
-              </Text>
-            ))}
-            <Box justifyContent="space-between">
-              <Text dimColor>{t.chartEnds[0]}</Text>
-              <Text dimColor>{t.chartEnds[1]}</Text>
-            </Box>
-          </Box>
-          {byModel(list).map(one => (
-            <Box gap={1}>
-              <Box mono flexShrink={0}>
-                <Text color="claude">{meter(one.tokens / sum.tokens, 10)}</Text>
-              </Box>
-              <Text wrap="truncate-end">
-                {modelName(one.model)} · {tokens(t, one.tokens)} · {Math.round((one.tokens / sum.tokens) * 100)}%
-              </Text>
-            </Box>
-          ))}
-          {usd !== undefined && (
-            <Text dimColor>{t.costParts(dollars(t, sum.usd), dollars(t, Math.max(0, usd - sum.usd)))}</Text>
-          )}
         </Box>
       </Box>
     )

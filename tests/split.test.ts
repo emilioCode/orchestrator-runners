@@ -2,16 +2,25 @@ import { expect, test } from 'claude-code/testing'
 
 import { readParts } from '../hooks/split'
 
-const reply = (n: number) =>
-  JSON.stringify({ parts: Array.from({ length: n }, () => ({ title: 'a', prompt: 'b' })) })
+const reply = (deliverables: number, ...covers: number[][]) =>
+  JSON.stringify({
+    deliverables: Array.from({ length: deliverables }, (_, i) => `d${i}`),
+    parts: covers.map(one => ({ title: 'a', prompt: 'b', covers: one })),
+  })
 
-test('reads as many parts as runners, or fewer', async () => {
-  expect(readParts(reply(3), 3)?.length).toBe(3)
-  expect(readParts(reply(2), 3)?.length).toBe(2)
+test('reads parts that do the whole task, as many as runners or fewer', async () => {
+  expect(readParts(reply(3, [0], [1], [2]), 3)?.length).toBe(3)
+  expect(readParts(reply(3, [0, 2], [1]), 3)?.length).toBe(2)
+})
+
+test('refuses parts that leave work out', async () => {
+  expect(readParts(reply(3, [0]), 3)).toBe(undefined)
+  expect(readParts(reply(3, [0], [1]), 3)).toBe(undefined)
 })
 
 test('refuses a reply it cannot use whole', async () => {
-  for (const text of ['', 'null', '{}', reply(0), reply(4), '{"parts":[{"title":"a"}]}']) {
+  for (const text of ['', 'null', '{}', reply(1), reply(0, [0]), reply(4, [0], [1], [2], [3])]) {
     expect(readParts(text, 3)).toBe(undefined)
   }
+  expect(readParts('{"deliverables":["a"],"parts":[{"title":"a","covers":[0]}]}', 3)).toBe(undefined)
 })
