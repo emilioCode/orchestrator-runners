@@ -4,6 +4,14 @@ Mod para Claude Code que lanzará varios subagentes ("runners") en paralelo desd
 
 > **En desarrollo.** Todavía no hay una versión instalable.
 
+## Desarrollo
+
+```sh
+claude --plugin-dir .        # prueba el mod en una sesión
+claude plugin validate . --strict
+claude plugin test .
+```
+
 ## Contribuir
 
 `main` está protegida: todos los cambios entran por pull request.
