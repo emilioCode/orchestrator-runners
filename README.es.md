@@ -38,7 +38,7 @@ Comprobado con Claude Code 2.1.358 en terminal. Los runners necesitan un reposit
 
 - Mientras hay runners, una banda sobre el prompt resume activos, tokens, tiempo y costo. El panel muestra cada runner y permite detenerlo; se abre solo cuando cabe al lado de la conversación.
 - El panel lista cinco runners por página, con los botones **Anterior** y **Siguiente** (teclas `p` y `n` con el panel enfocado). Primero salen los fallos del último lanzamiento, luego los que trabajan y después los terminados. Azul es trabajando, verde es listo y rojo es un fallo; la línea de barras es el ritmo reciente de cada runner.
-- Haz clic en un runner para ver su árbol de archivos: leídos, editados, nuevos y borrados, con las líneas agregadas y quitadas. `b` vuelve a la lista. Los cambios salen de git, así que incluyen los hechos con comandos; los leídos, solo los abiertos con la herramienta `Read`.
+- Haz clic en un runner para ver su árbol de archivos: leídos, editados, nuevos y borrados, con las líneas agregadas y quitadas. `b` vuelve a la lista. Haz clic en un archivo cambiado para ver sus líneas, las agregadas en verde y las quitadas en rojo, al día mientras el runner trabaja. Los cambios salen de git, así que incluyen los hechos con comandos; los leídos, solo los abiertos con la herramienta `Read`.
 - Si dos runners cambian el mismo archivo, el panel y `status` lo avisan antes de que unas su trabajo.
 - Cada runner trabaja en su propio worktree de git, a partir de tu **último commit**: los cambios sin commit no se incluyen.
 - El mod no hace commit ni une nada a tu rama. Si un runner deja cambios, su worktree se conserva y `status` muestra la ruta; si no, se elimina.

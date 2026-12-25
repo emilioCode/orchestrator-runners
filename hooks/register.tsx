@@ -1,8 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Language, Runner, Spending, Touched, View } from '../types'
+import type { Diff, Language, Runner, Spending, Touched, View } from '../types'
 import { addSample, byModel, chart, paceOf, perMinute, spark, timeLeft } from './burn'
+import { readPatch, wrapLines } from './diff'
 import { MOST_FILES, conflicts, readDiff, readUntracked, tree, within } from './files'
 import {
   current,
@@ -34,9 +35,13 @@ const noFiles: Record<string, Touched> = {}
 const files = atom({ plugin: 'orchestrator-runners', key: 'files' } as const, noFiles, {
   shape: 'files-1',
 })
-const firstView: View = { page: 0, filePage: 0 }
+const firstView: View = { page: 0, filePage: 0, linePage: 0 }
 const view = atom({ plugin: 'orchestrator-runners', key: 'view' } as const, firstView, {
-  shape: 'view-1',
+  shape: 'view-2',
+})
+const noDiff: Diff | null = null
+const diff = atom({ plugin: 'orchestrator-runners', key: 'diff' } as const, noDiff as Diff | null, {
+  shape: 'diff-1',
 })
 const samples = atom({ plugin: 'orchestrator-runners', key: 'samples' } as const, [], {
   shape: 'samples-1',
@@ -116,15 +121,37 @@ const refresh = async ($: EngineInterface) => {
   await update($, shownAt, () => now)
 }
 
+// Without the lock, the runner's own git commands never wait for these.
+const gitIn = ($: EngineInterface, cwd: string, args: readonly string[]) =>
+  $.process.run(['git', '--no-optional-locks', '--literal-pathspecs', ...args], { cwd })
+
+/** Reads the changes of the file the panel shows, when it is one of this runner's. */
+const readShown = async ($: EngineInterface, id: number) => {
+  const { open, file } = await read($, view)
+  if (open !== id || file === undefined) return
+  const runner = (await read($, runners)).find(one => one.id === id)
+  const kind = (await read($, files))[id]?.changes.find(one => one.path === file)?.kind
+  const patchOf = async (): Promise<Diff['lines']> => {
+    if (!runner?.worktree || !kind) return undefined
+    const args = ['diff', '--no-color', '--no-ext-diff', '--no-renames']
+    const folder = runner.worktree.path
+    const tracked = await gitIn($, folder, [...args, runner.base || 'HEAD', '--', file])
+    if (tracked.exitCode !== 0) return undefined
+    if (tracked.stdout !== '' || kind !== 'new') return readPatch(tracked.stdout)
+    // Git knows nothing of a file never added, so it is compared with an empty one.
+    const added = await gitIn($, folder, [...args, '--no-index', '--', '/dev/null', file])
+    return added.exitCode === null || added.exitCode > 1 ? undefined : readPatch(added.stdout)
+  }
+  const lines = await patchOf().catch(() => undefined)
+  const now = await read($, view)
+  if (now.open === id && now.file === file) await update($, diff, () => ({ id, path: file, lines }))
+}
+
 /** Reads from git what the runner changed, by whatever means it did. */
 const scan = async ($: EngineInterface, id: number) => {
   const before = (await read($, runners)).find(one => one.id === id)
   if (!before?.worktree) return
-  const git = (...args: string[]) =>
-    // Without the lock, the runner's own git commands never wait for this one.
-    $.process.run(['git', '--no-optional-locks', '--literal-pathspecs', ...args], {
-      cwd: before.worktree!.path,
-    })
+  const git = (...args: string[]) => gitIn($, before.worktree!.path, args)
   const [diff, others] = await Promise.all([
     git('diff', '--raw', '--numstat', '-z', '--no-renames', '--no-ext-diff', before.base || 'HEAD'),
     git('ls-files', '--others', '--exclude-standard', '-z'),
@@ -140,6 +167,7 @@ const scan = async ($: EngineInterface, id: number) => {
   const after = (await read($, runners)).find(one => one.id === id)
   if (after?.status !== before.status) return
   await update($, files, all => ({ ...all, [id]: { reads: all[id]?.reads ?? [], changes } }))
+  await readShown($, id)
 }
 
 const SCAN_EVERY = 5000
@@ -336,6 +364,13 @@ const stop = async ($: EngineInterface, id?: number) => {
   return lines.join('\n')
 }
 
+const SIGN = { added: '+', removed: '−', same: ' ' } as const
+
+const changeText = (
+  t: Texts,
+  { kind, added, removed }: { kind: keyof Texts['file']; added?: number; removed?: number },
+) => `${t.file[kind]}${added === undefined ? '' : ` +${added} −${removed}`}`
+
 /** The warning that runners changed the same file, when some did. */
 const conflictText = async ($: EngineInterface, t: Texts) => {
   const found = conflicts(current(await read($, runners)), await read($, files))
@@ -482,7 +517,7 @@ export const register: Register = (on, options) => {
         .catch(() => {})
     }
     /** Previous and next, for a list of more than one page. */
-    const pager = ({ page, pages }: { page: number; pages: number }, key: 'page' | 'filePage') =>
+    const pager = ({ page, pages }: { page: number; pages: number }, key: 'page' | 'filePage' | 'linePage') =>
       pages > 1 && (
         <Box gap={2}>
           {page > 0 && (
@@ -498,6 +533,65 @@ export const register: Register = (on, options) => {
     const opened = list.find(one => one.id === shown.open)
     if (opened) {
       const touched = (await read($, files))[opened.id]
+      const file = touched?.changes.find(one => one.path === shown.file)
+      if (file) {
+        const latest = await read($, diff)
+        const isRead = latest?.id === opened.id && latest.path === file.path
+        const lineRows = isTerminal ? Math.max(4, e.props.scroll.bodyRows - 4) : 40
+        const columns = Math.max(20, e.props.bodyColumns - 7)
+        const rows = pageOf(
+          wrapLines((isRead && latest.lines) || [], columns),
+          shown.linePage,
+          lineRows,
+        )
+        return (
+          <Box flexDirection="column">
+            <Box justifyContent="space-between" gap={2}>
+              <Button
+                key="back"
+                hotkey="b"
+                label={t.back}
+                onPress={() => go({ file: undefined }, `file-${file.path}`)}
+              />
+              <Box flexShrink={0}>{languageSwitch}</Box>
+            </Box>
+            <Box justifyContent="space-between" gap={2}>
+              <Text bold wrap="truncate-start">
+                {file.path}
+              </Text>
+              <Box flexShrink={0}>
+                <Text>{changeText(t, file)}</Text>
+              </Box>
+            </Box>
+            <Text dimColor wrap="truncate-end">
+              {opened.id} {opened.title}
+            </Text>
+            {rows.items.length === 0 && (
+              <Text dimColor>
+                {!isRead ? t.loading : latest.lines === undefined ? t.diffFailed : t.noLines}
+              </Text>
+            )}
+            {rows.items.length > 0 && (
+              <Box mono flexDirection="column">
+                {rows.items.map(({ kind, at, text }) =>
+                  kind === 'gap' ? (
+                    <Text dimColor>{'   ⋯'}</Text>
+                  ) : (
+                    <Text
+                      color={kind === 'added' ? 'success' : kind === 'removed' ? 'error' : undefined}
+                      dimColor={kind === 'same'}
+                      wrap="truncate-end"
+                    >
+                      {`${String(at ?? '').padStart(4)} ${SIGN[kind]} ${text}`}
+                    </Text>
+                  ),
+                )}
+              </Box>
+            )}
+            {pager(rows, 'linePage')}
+          </Box>
+        )
+      }
       const shared = new Set(conflicts(current(list), await read($, files)).map(one => one.path))
       const note = opened.status === 'failed' ? opened.note?.split('\n')[0] : undefined
       const rows = isTerminal ? Math.max(4, e.props.scroll.bodyRows - (note ? 7 : 6)) : 20
@@ -505,7 +599,7 @@ export const register: Register = (on, options) => {
       return (
         <Box flexDirection="column">
           <Box justifyContent="space-between" gap={2}>
-            <Button key="back" hotkey="b" label={t.back} onPress={() => go({ open: undefined }, `open-${opened.id}`)} />
+            <Button key="back" hotkey="b" label={t.back} onPress={() => go({ open: undefined, file: undefined }, `open-${opened.id}`)} />
             <Box gap={1} flexShrink={0}>
               {opened.status === 'running' && (
                 <Button key={`stop-${opened.id}`} label={t.stop} onPress={() => stop($, opened.id)} />
@@ -540,18 +634,26 @@ export const register: Register = (on, options) => {
               <Text wrap="truncate-start">{line.folder}</Text>
             ) : (
               <Box justifyContent="space-between" gap={2} paddingLeft={line.isNested ? 2 : 0}>
-                <Text
-                  color={shared.has(line.path) ? 'warning' : undefined}
-                  dimColor={line.kind === 'read'}
-                  wrap="truncate-end"
-                >
-                  {line.name}
-                </Text>
-                <Box flexShrink={0}>
-                  <Text dimColor={line.kind === 'read'}>
-                    {t.file[line.kind]}
-                    {line.added !== undefined && ` +${line.added} −${line.removed}`}
+                {line.kind === 'read' ? (
+                  <Text dimColor wrap="truncate-end">
+                    {line.name}
                   </Text>
+                ) : (
+                  <Button
+                    key={`file-${line.path}`}
+                    plain
+                    onPress={async () => {
+                      await go({ file: line.path, linePage: 0 }, 'back')
+                      await readShown($, opened.id)
+                    }}
+                  >
+                    <Text color={shared.has(line.path) ? 'warning' : undefined}>
+                      {cut(line.name, Math.max(12, e.props.bodyColumns - 26))}
+                    </Text>
+                  </Button>
+                )}
+                <Box flexShrink={0}>
+                  <Text dimColor={line.kind === 'read'}>{changeText(t, line)}</Text>
                 </Box>
               </Box>
             ),
