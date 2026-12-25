@@ -1,0 +1,8 @@
+{
+  "name": "orchestrator-runners",
+  "version": "0.0.1",
+  "description": "Run N subagents in parallel and watch their model, tokens, time and estimated cost live",
+  "author": { "name": "emilioCode" },
+  "repository": "https://github.com/emilioCode/orchestrator-runners",
+  "license": "MIT"
+}
