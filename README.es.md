@@ -4,9 +4,9 @@
 
 Mod para Claude Code que divide una tarea entre varios subagentes ("runners"), los lanza en paralelo y muestra en vivo sus tokens, tiempo, costo estimado y archivos.
 
-![Panel con cinco runners: estado, ritmo, tokens, tiempo y costo](docs/panel-es.png)
+![Lanzar cuatro runners, verlos en el panel y abrir los cambios de uno de sus archivos](docs/demo-es.gif)
 
-*Panel real en una terminal; los porcentajes de límite son de ejemplo.*
+*Una sesión real, acelerada; la ruta y los porcentajes de límite son de ejemplo.*
 
 ## Instalación
 
@@ -32,7 +32,11 @@ Comprobado con Claude Code 2.1.358 en terminal. Los runners necesitan un reposit
 
 ![Árbol de archivos de un runner](docs/files-es.png)
 
-*La ruta es de ejemplo. En amarillo, los archivos que también cambió otro runner.*
+Haz clic en un archivo cambiado para ver sus líneas:
+
+![Las líneas que un runner agregó y quitó en un archivo](docs/changes-es.png)
+
+*La ruta es de ejemplo. En el árbol, en amarillo, los archivos que también cambió otro runner.*
 
 ## Cómo funciona
 
