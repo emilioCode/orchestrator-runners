@@ -54,6 +54,7 @@ const engine = (on: On, world: World = {}) => {
     rateLimits: [] as SessionUsage['rateLimits'],
     cost: { usd: 0 },
   }
+  on('session.model', () => ({ value: 'claude-haiku-5-5' }))
   on('session.usage', () => ({ value: usage }))
   on('state.get', { key: 'runners' }, () => ({
     value: { value: { shape: 'runners-3', value: seen.runners }, version: seen.version },
@@ -398,13 +399,17 @@ test('a runner opens to the files it read and changed, and back', async ($, on) 
       },
     },
   })
-  on('tool.call', { tool: 'Read' }, (_, e) => ({
-    result: { type: 'text', file: { filePath: e.file_path, content: '', numLines: 0, startLine: 1, totalLines: 0 } },
-  }))
+  on('tool.call', { tool: 'Read' }, (_, e) =>
+    e.file_path.endsWith('missing.md')
+      ? { result: 'File does not exist.', isError: true as const }
+      : {
+          result: { type: 'text', file: { filePath: e.file_path, content: '', numLines: 0, startLine: 1, totalLines: 0 } },
+        },
+  )
   await launched($, seen, '2 tidy the code')
   seen.agents = [agent(1, 40_200, 0.36)]
   await $.command.run(run('status'))
-  for (const file_path of ['/copies/copy-1/README.md', '/copies/copy-1/src/a.ts', '/elsewhere/x.ts']) {
+  for (const file_path of ['/copies/copy-1/missing.md', '/copies/copy-1/README.md', '/copies/copy-1/src/a.ts', '/elsewhere/x.ts']) {
     await $.tool.call({ tool: 'Read', file_path, agentId: 'agent-1' })
   }
 
@@ -414,6 +419,7 @@ test('a runner opens to the files it read and changed, and back', async ($, on) 
     expect(await ui.find({ type: 'Text', text })).toBeDefined()
   }
   expect(await ui.find({ type: 'Text', text: /x.ts/ })).toBe(undefined)
+  expect(await ui.find({ type: 'Text', text: /missing/ })).toBe(undefined)
   expect(await ui.find({ key: 'file-README.md' })).toBe(undefined)
   await ui.press({ key: 'file-src/new.ts' })
   expect(await ui.find({ type: 'Text', text: /^   1 \+ const fresh = 1$/ })).toBeDefined()
@@ -464,5 +470,36 @@ test('shows five runners a page, and a new launch returns to the first', async (
   await launched($, seen, '5 again')
   ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /^1 of 3$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) test(`the tree shows what each runner last touched, and unfolds its files, on ${surface}`, async ($, on) => {
+  const seen = engine(on, {
+    git: { '/copies/copy-1': { diff: EDITED, patch: '@@ -1 +1 @@\n-old\n+new\n' } },
+  })
+  on('tool.call', { tool: 'Edit' }, (_, e) => e.file_path.endsWith('b.ts') ? { deny: 'no' } : { result: { filePath: e.file_path, oldString: e.old_string, newString: e.new_string, originalFile: null, structuredPatch: [], userModified: false, replaceAll: false } })
+  await launched($, seen, '2 tidy the code')
+  await $.command.run(run('status'))
+  for (const file_path of ['/copies/copy-1/src/a.ts', '/copies/copy-1/src/b.ts']) {
+    await $.tool.call({ tool: 'Edit', file_path, old_string: 'old', new_string: 'new', agentId: 'agent-1' })
+  }
+
+  const ui = await $.ui.mount({ ...PANE, surface })
+  await ui.press({ key: 'layout' })
+  expect(seen.stored).toEqual(['tree'])
+  for (const text of [/^Orchestrator$/, /^haiku-5-5$/, /^last wrote src\/a.ts$/]) {
+    expect(await ui.find({ type: 'Text', text })).toBeDefined()
+  }
+  await ui.press({ key: 'open-1' })
+  expect(await ui.find({ type: 'Text', text: /^last wrote/ })).toBe(undefined)
+  expect(await ui.find({ type: 'Text', text: /^edited \+3 −1$/ })).toBeDefined()
+  await ui.press({ key: 'file-1-src/a.ts' })
+  expect(await ui.find({ type: 'Text', text: /^   1 − old$/ })).toBeDefined()
+  await ui.press({ key: 'back' })
+  expect(await ui.find({ type: 'Text', text: /^Orchestrator$/ })).toBeDefined()
+  await ui.press({ key: 'open-1' })
+  expect(await ui.find({ key: 'file-1-src/a.ts' })).toBe(undefined)
+  await ui.press({ key: 'layout' })
+  expect(await ui.find({ type: 'Text', text: /^Orchestrator$/ })).toBe(undefined)
   await ui.unmount()
 })

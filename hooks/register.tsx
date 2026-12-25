@@ -1,7 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Diff, Language, Runner, Spending, Touched, View } from '../types'
+import type { Diff, Language, Lately, Layout, Runner, Spending, Touched, View } from '../types'
+import { branches } from './branches'
 import { addSample, byModel, chart, paceOf, perMinute, spark, timeLeft } from './burn'
 import { readPatch, wrapLines } from './diff'
 import { MOST_FILES, conflicts, readDiff, readUntracked, tree, within } from './files'
@@ -33,11 +34,11 @@ const runners = atom({ plugin: 'orchestrator-runners', key: 'runners' } as const
 })
 const noFiles: Record<string, Touched> = {}
 const files = atom({ plugin: 'orchestrator-runners', key: 'files' } as const, noFiles, {
-  shape: 'files-1',
+  shape: 'files-2',
 })
-const firstView: View = { page: 0, filePage: 0, linePage: 0 }
+const firstView: View = { page: 0, filePage: 0, linePage: 0, expanded: [], treePage: 0 }
 const view = atom({ plugin: 'orchestrator-runners', key: 'view' } as const, firstView, {
-  shape: 'view-2',
+  shape: 'view-3',
 })
 const noDiff: Diff | null = null
 const diff = atom({ plugin: 'orchestrator-runners', key: 'diff' } as const, noDiff as Diff | null, {
@@ -48,12 +49,22 @@ const samples = atom({ plugin: 'orchestrator-runners', key: 'samples' } as const
 })
 const noSpending: Spending = { limits: [] }
 const spending = atom({ plugin: 'orchestrator-runners', key: 'spending' } as const, noSpending, {
-  shape: 'spending-1',
+  shape: 'spending-2',
 })
 const shownAt = atom({ plugin: 'orchestrator-runners', key: 'now' } as const, 0)
 const hiddenBatch = atom({ plugin: 'orchestrator-runners', key: 'hiddenBatch' } as const, 0)
 
 const language = atom({ plugin: 'orchestrator-runners', key: 'language' } as const, 'en')
+
+const layout = atom(
+  { plugin: 'orchestrator-runners', key: 'layout' } as const,
+  'list' as Layout,
+)
+
+const arrange = async ($: EngineInterface, chosen: Layout) => {
+  await update($, layout, () => chosen)
+  await $.store.set('layout', chosen)
+}
 
 // The texts of the chosen language. Read while drawing, it draws again on a change.
 const texts = async ($: EngineInterface) => textFor(await read($, language))
@@ -105,7 +116,9 @@ const refresh = async ($: EngineInterface) => {
     }),
   )
   const { cost, rateLimits } = await $.session.usage()
+  const model = await $.session.model().catch(() => undefined)
   await update($, spending, () => ({
+    model,
     usd: cost?.usd,
     limits: rateLimits.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt })),
   }))
@@ -166,7 +179,7 @@ const scan = async ($: EngineInterface, id: number) => {
   // A reading begun while it worked must not replace the one made at its end.
   const after = (await read($, runners)).find(one => one.id === id)
   if (after?.status !== before.status) return
-  await update($, files, all => ({ ...all, [id]: { reads: all[id]?.reads ?? [], changes } }))
+  await update($, files, all => ({ ...all, [id]: { reads: [], ...all[id], changes } }))
   await readShown($, id)
 }
 
@@ -364,6 +377,30 @@ const stop = async ($: EngineInterface, id?: number) => {
   return lines.join('\n')
 }
 
+const isDone = (result: { deny?: string; isError?: true }) =>
+  result.deny === undefined && !result.isError
+
+/** Notes the file a runner just read or wrote; what it changes there, git tells. */
+const note = async (
+  $: EngineInterface,
+  agentId: string | undefined,
+  action: Lately['action'],
+  file: string,
+) => {
+  if (!agentId) return
+  const runner = (await read($, runners)).find(one => one.agentId === agentId)
+  const path = runner?.worktree && within(runner.worktree.path, file)
+  if (!runner || !path) return
+  await update($, files, all => {
+    const { reads, changes } = all[runner.id] ?? { reads: [], changes: [] }
+    const isNew = action === 'read' && !reads.includes(path) && reads.length < MOST_FILES
+    return {
+      ...all,
+      [runner.id]: { reads: isNew ? [...reads, path] : reads, changes, lately: { action, path } },
+    }
+  })
+}
+
 const SIGN = { added: '+', removed: '−', same: ' ' } as const
 
 const changeText = (
@@ -384,6 +421,8 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     const stored = await $.store.get('language')
     if (stored === 'en' || stored === 'es') await update($, language, () => stored)
+    const arranged = await $.store.get('layout')
+    if (arranged === 'list' || arranged === 'tree') await update($, layout, () => arranged)
     const t = await texts($)
     await $.command.register({
       name: 'runners',
@@ -445,15 +484,17 @@ export const register: Register = (on, options) => {
 
   on('tool.call', { tool: 'Read' }, async ($, e, next) => {
     const result = await next(e)
-    if (!e.agentId || result.deny !== undefined) return result
-    const runner = (await read($, runners)).find(one => one.agentId === e.agentId)
-    const path = runner?.worktree && within(runner.worktree.path, e.file_path)
-    if (!runner || !path) return result
-    await update($, files, all => {
-      const { reads, changes } = all[runner.id] ?? { reads: [], changes: [] }
-      if (reads.includes(path) || reads.length >= MOST_FILES) return all
-      return { ...all, [runner.id]: { reads: [...reads, path], changes } }
-    })
+    if (isDone(result)) await note($, e.agentId, 'read', e.file_path).catch(() => {})
+    return result
+  })
+  on('tool.call', { tool: 'Edit' }, async ($, e, next) => {
+    const result = await next(e)
+    if (isDone(result)) await note($, e.agentId, 'wrote', e.file_path).catch(() => {})
+    return result
+  })
+  on('tool.call', { tool: 'Write' }, async ($, e, next) => {
+    const result = await next(e)
+    if (isDone(result)) await note($, e.agentId, 'wrote', e.file_path).catch(() => {})
     return result
   })
 
@@ -517,7 +558,7 @@ export const register: Register = (on, options) => {
         .catch(() => {})
     }
     /** Previous and next, for a list of more than one page. */
-    const pager = ({ page, pages }: { page: number; pages: number }, key: 'page' | 'filePage' | 'linePage') =>
+    const pager = ({ page, pages }: { page: number; pages: number }, key: 'page' | 'filePage' | 'linePage' | 'treePage') =>
       pages > 1 && (
         <Box gap={2}>
           {page > 0 && (
@@ -530,6 +571,8 @@ export const register: Register = (on, options) => {
         </Box>
       )
 
+    const shared = new Set(conflicts(current(list), await read($, files)).map(one => one.path))
+    const isTree = (await read($, layout)) === 'tree'
     const opened = list.find(one => one.id === shown.open)
     if (opened) {
       const touched = (await read($, files))[opened.id]
@@ -551,7 +594,11 @@ export const register: Register = (on, options) => {
                 key="back"
                 hotkey="b"
                 label={t.back}
-                onPress={() => go({ file: undefined }, `file-${file.path}`)}
+                onPress={() =>
+                  isTree
+                    ? go({ file: undefined, open: undefined }, `file-${opened.id}-${file.path}`)
+                    : go({ file: undefined }, `file-${file.path}`)
+                }
               />
               <Box flexShrink={0}>{languageSwitch}</Box>
             </Box>
@@ -592,7 +639,6 @@ export const register: Register = (on, options) => {
           </Box>
         )
       }
-      const shared = new Set(conflicts(current(list), await read($, files)).map(one => one.path))
       const note = opened.status === 'failed' ? opened.note?.split('\n')[0] : undefined
       const rows = isTerminal ? Math.max(4, e.props.scroll.bodyRows - (note ? 7 : 6)) : 20
       const lines = pageOf(touched ? tree(touched) : [], shown.filePage, rows)
@@ -663,6 +709,19 @@ export const register: Register = (on, options) => {
       )
     }
 
+    /** Tokens, time and cost, each in a column of its own. */
+    const figures = (words: Texts, runner: Runner, at: number) => (
+      <Box mono>
+        <Text>
+          {[
+            (runner.tokens === undefined ? '' : tokens(words, runner.tokens)).padStart(6),
+            elapsed((runner.endedAt ?? at) - runner.startedAt).padStart(5),
+            (runner.usd === undefined ? '' : dollars(words, runner.usd)).padStart(6),
+          ].join(' ')}
+        </Text>
+      </Box>
+    )
+
     const sum = totals(list, now)
     const readings = await read($, samples)
     const { usd, limits } = await read($, spending)
@@ -700,6 +759,141 @@ export const register: Register = (on, options) => {
     const conflict = await conflictText($, t)
     const hasWarning = conflict !== undefined || limitLines.some(one => one.warning !== undefined)
     const paged = pageOf(inOrder(list), shown.page, PAGE)
+    const layoutSwitch = (
+      <Button
+        key="layout"
+        hotkey="v"
+        label={isTree ? t.list : t.tree}
+        onPress={() => arrange($, isTree ? 'list' : 'tree')}
+      />
+    )
+    const warnings = [conflict, ...limitLines.map(one => one.warning)].filter(Boolean)
+    if (isTree) {
+      const rows = isTerminal ? Math.max(5, e.props.scroll.bodyRows - 4 - warnings.length) : 40
+      const paged = pageOf(
+        branches(inOrder(list), await read($, files), shown.expanded),
+        shown.treePage,
+        rows,
+      )
+      const { model } = await read($, spending)
+      const columns = Math.max(14, e.props.bodyColumns - t.stop.length - 33)
+      return (
+        <Box flexDirection="column">
+          <Box justifyContent="space-between" gap={2}>
+            <Text bold wrap="truncate-end">
+              {t.counts(sum.active, sum.ended, sum.failed)}
+            </Text>
+            <Box gap={1} flexShrink={0}>
+              {sum.active > 0 && <Button key="stop-all" label={t.stopAll} onPress={() => stop($)} />}
+              {layoutSwitch}
+              {languageSwitch}
+            </Box>
+          </Box>
+          <Text wrap="truncate-end">
+            {totalsText(t, sum)}
+            {tokenPace !== undefined && ` · ${t.perMinute(tokens(t, Math.round(tokenPace)))}`}
+          </Text>
+          {warnings.map(text => (
+            <Text color="warning" wrap="truncate-end">
+              {text}
+            </Text>
+          ))}
+          <Box gap={1}>
+            <Text bold>{t.orchestrator}</Text>
+            {model !== undefined && <Text dimColor>{modelName(model)}</Text>}
+          </Box>
+          {paged.items.map(branch => {
+            const { runner } = branch
+            const lines = (
+              <Box mono flexShrink={0}>
+                <Text dimColor>{branch.lines}</Text>
+              </Box>
+            )
+            if (branch.row === 'lately') {
+              return (
+                <Box>
+                  {lines}
+                  <Text dimColor wrap="truncate-end">
+                    {t.lately[branch.lately.action]} {branch.lately.path}
+                  </Text>
+                </Box>
+              )
+            }
+            if (branch.row === 'empty') {
+              return (
+                <Box>
+                  {lines}
+                  <Text dimColor>{isActive(runner) ? t.noFiles : t.noFilesEnded}</Text>
+                </Box>
+              )
+            }
+            if (branch.row === 'file') {
+              const { file } = branch
+              return (
+                <Box justifyContent="space-between" gap={2}>
+                  <Box>
+                    {lines}
+                    {file.kind === 'read' ? (
+                      <Text dimColor wrap="truncate-end">
+                        {file.path}
+                      </Text>
+                    ) : (
+                      <Button
+                        key={`file-${runner.id}-${file.path}`}
+                        plain
+                        onPress={async () => {
+                          await go({ open: runner.id, file: file.path, linePage: 0 }, 'back')
+                          await readShown($, runner.id)
+                        }}
+                      >
+                        <Text color={shared.has(file.path) ? 'warning' : undefined}>
+                          {cut(file.path, Math.max(12, e.props.bodyColumns - 28))}
+                        </Text>
+                      </Button>
+                    )}
+                  </Box>
+                  <Box flexShrink={0}>
+                    <Text dimColor={file.kind === 'read'}>{changeText(t, file)}</Text>
+                  </Box>
+                </Box>
+              )
+            }
+            return (
+              <Box justifyContent="space-between" gap={1}>
+                <Box>
+                  {lines}
+                  <Text color={COLOR[runner.status]}>{t.status[runner.status].slice(0, 1)} </Text>
+                  <Button
+                    key={`open-${runner.id}`}
+                    plain
+                    label={`${branch.isExpanded ? '▾' : '▸'} ${cut(`${runner.id} ${runner.title}`, columns)}`}
+                    onPress={async () => {
+                      await update($, view, one => ({
+                        ...one,
+                        expanded: branch.isExpanded
+                          ? one.expanded.filter(id => id !== runner.id)
+                          : [...one.expanded, runner.id],
+                      }))
+                      await scan($, runner.id)
+                    }}
+                  />
+                </Box>
+                <Box gap={1} flexShrink={0}>
+                  {figures(t, runner, now)}
+                  <Box width={isTerminal ? t.stop.length + 4 : undefined}>
+                    {runner.status === 'running' && (
+                      <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
+                    )}
+                  </Box>
+                </Box>
+              </Box>
+            )
+          })}
+          {pager(paged, 'treePage')}
+        </Box>
+      )
+    }
+
     // Every row keeps the width of its button, so that the columns line up.
     const stopColumns = t.stop.length + 4
     const titleColumns = Math.max(12, e.props.bodyColumns - stopColumns - PACE_COLUMNS - 32)
@@ -708,9 +902,12 @@ export const register: Register = (on, options) => {
       <Box flexDirection="column" rowGap={hasWarning ? 0 : 1}>
         <Box flexDirection="column">
           <Box justifyContent="space-between" gap={2}>
-            <Text bold>{t.counts(sum.active, sum.ended, sum.failed)}</Text>
+            <Text bold wrap="truncate-end">
+              {t.counts(sum.active, sum.ended, sum.failed)}
+            </Text>
             <Box gap={1} flexShrink={0}>
               {sum.active > 0 && <Button key="stop-all" label={t.stopAll} onPress={() => stop($)} />}
+              {layoutSwitch}
               {languageSwitch}
             </Box>
           </Box>
@@ -765,13 +962,7 @@ export const register: Register = (on, options) => {
                   <Text color={isActive(runner) ? BLUE : 'inactive'}>
                     {spark(runner.pace ?? [], PACE_COLUMNS)}
                   </Text>
-                  <Text>
-                    {[
-                      (runner.tokens === undefined ? '' : tokens(t, runner.tokens)).padStart(6),
-                      elapsed((runner.endedAt ?? now) - runner.startedAt).padStart(5),
-                      (runner.usd === undefined ? '' : dollars(t, runner.usd)).padStart(6),
-                    ].join(' ')}
-                  </Text>
+                  {figures(t, runner, now)}
                 </Box>
                 <Box width={isTerminal ? stopColumns : undefined}>
                   {runner.status === 'running' && (

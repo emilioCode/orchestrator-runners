@@ -35,7 +35,12 @@ export type Change = {
 }
 
 /** The files a runner touched, their paths within its worktree. */
-export type Touched = { reads: string[]; changes: Change[] }
+export type Touched = { reads: string[]; changes: Change[]; lately?: Lately }
+
+/** The file a runner last read or wrote. */
+export type Lately = { action: 'read' | 'wrote'; path: string }
+
+export type Layout = 'list' | 'tree'
 
 /** A line of a file's changes, `at` its number; a gap stands for lines left out. */
 export type DiffLine = { kind: 'added' | 'removed' | 'same' | 'gap'; at?: number; text: string }
@@ -44,7 +49,7 @@ export type DiffLine = { kind: 'added' | 'removed' | 'same' | 'gap'; at?: number
 export type Diff = { id: number; path: string; lines?: DiffLine[] }
 
 /** What the panel shows: a page of the list, one runner's files, or one file's changes. */
-export type View = { page: number; open?: number; filePage: number; file?: string; linePage: number }
+export type View = { page: number; open?: number; filePage: number; file?: string; linePage: number; expanded: number[]; treePage: number }
 
 /** What had been spent at a time: the runners' tokens and cost, and each limit's percentage. */
 export type Sample = {
@@ -56,6 +61,8 @@ export type Sample = {
 
 /** The session's figures as last read; the engine's estimate, not a bill. */
 export type Spending = {
+  /** The model of the main conversation, which launches the runners. */
+  model?: string
   usd?: number
   limits: { kind: string; percentUsed: number; resetsAt?: string }[]
 }
@@ -68,6 +75,8 @@ declare module 'claude-code' {
       files: Shaped<Record<string, Touched>>
       view: Shaped<View>
       diff: Shaped<Diff | null>
+      /** Kept in the mod's store too, for the next sessions. */
+      layout: Layout
       samples: Shaped<Sample[]>
       spending: Shaped<Spending>
       /** The time the drawings show, moved on by the clock while a runner works. */
