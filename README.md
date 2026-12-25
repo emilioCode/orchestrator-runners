@@ -53,6 +53,7 @@ Click a changed file to see its lines:
 - **Costs** (key `c`) opens a pane with the session cost, the **token burn** of the last 5 minutes, and when each limit resets. The panel warns you when the current pace would use up a limit before it resets. These are Claude Code's estimates, not your bill, and limits appear only when Claude Code reports them.
 - Texts are in English by default. Switch to Spanish with `EN | ES` in the panel or `/runners lang es`; the choice is remembered.
 - Up to 10 runners work at once. Change it with the `maxRunners` option (1 to 32).
+- **Command brake:** when a runner wants to run a shell command that deletes files for good, discards git work, publishes, runs as administrator or acts on the system, Claude Code asks you first and says which runner it is, even if you had allowed `Bash`. Folders a build makes again, such as `node_modules` or `dist`, do not ask. It catches what an agent plainly writes; it is not a security barrier, and a disguised command or a script file can get past it. Turn it off with the `brake` option.
 - Runners inherit your session's permissions and use your account's tokens. Splitting the task takes one extra call to Sonnet, or two if the first split leaves work out.
 - While a runner asks for permission, the panel's keys do not respond until you answer.
 - In a short terminal (28 rows in our test), an open pane leaves no room for the list, and Claude Code hides it. At 44 rows both fit.

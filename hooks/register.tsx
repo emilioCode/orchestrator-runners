@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Diff, Language, Lately, Layout, Runner, Spending, Touched, View } from '../types'
+import { dangerOf } from './brake'
 import { branches } from './branches'
 import { addSample, byModel, chart, paceOf, perMinute, spark, timeLeft } from './burn'
 import { readPatch, wrapLines } from './diff'
@@ -586,6 +587,21 @@ export const register: Register = (on, options) => {
     )
     return { result: 'Noted.' }
   })
+
+  // The brake: such a command of a runner is the person's to allow, in any mode.
+  if (options.brake !== false) {
+    on('tool.check', { tool: /^(Bash|Monitor)$/ }, async ($, e, next) => {
+      const verdict = await next(e)
+      if (e.agentId === undefined || verdict.decision === 'deny') return verdict
+      const { command } = e.input as { command?: unknown }
+      const danger = typeof command === 'string' ? dangerOf(command) : undefined
+      if (!danger) return verdict
+      const runner = (await read($, runners)).find(one => one.agentId === e.agentId)
+      if (!runner) return verdict
+      const t = await texts($)
+      return { decision: 'ask', reason: t.brake(runner.id, runner.title, t.dangers[danger]) }
+    }).catch(($, e, next) => (e.agentId === undefined ? next(e) : { decision: 'deny' }))
+  }
 
   on('ui.close', async ($, e, next) => {
     const result = await next(e)
