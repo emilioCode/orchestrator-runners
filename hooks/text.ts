@@ -33,6 +33,9 @@ const en = {
   file: { edited: 'edited', new: 'new', deleted: 'deleted', read: 'read' },
   noFiles: 'It has not touched any files yet.',
   noFilesEnded: 'It touched no files.',
+  loading: 'Reading its changes…',
+  noLines: 'No lines to show: the file is binary or empty.',
+  diffFailed: 'Its changes cannot be read: the worktree may be gone.',
   conflict: (path: string, ids: number[], more: number) =>
     `Runners ${ids.join(', ')} changed the same file: ${path}${more === 0 ? '' : ` (and ${more} more)`}`,
   none: 'No runners yet. Try /runners 3 <task>.',
@@ -107,6 +110,9 @@ const es: Text = {
   file: { edited: 'editado', new: 'nuevo', deleted: 'borrado', read: 'leído' },
   noFiles: 'Todavía no ha tocado archivos.',
   noFilesEnded: 'No tocó archivos.',
+  loading: 'Leyendo sus cambios…',
+  noLines: 'No hay líneas que mostrar: el archivo es binario o está vacío.',
+  diffFailed: 'No se pueden leer sus cambios: quizá ya no exista el worktree.',
   conflict: (path, ids, more) =>
     `Los runners ${ids.join(', ')} cambiaron el mismo archivo: ${path}${more === 0 ? '' : ` (y ${more} más)`}`,
   none: 'Todavía no hay runners. Prueba /runners 3 <tarea>.',

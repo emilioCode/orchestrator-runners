@@ -37,8 +37,14 @@ export type Change = {
 /** The files a runner touched, their paths within its worktree. */
 export type Touched = { reads: string[]; changes: Change[] }
 
-/** What the panel shows: a page of the list, or one runner's files. */
-export type View = { page: number; open?: number; filePage: number }
+/** A line of a file's changes, `at` its number; a gap stands for lines left out. */
+export type DiffLine = { kind: 'added' | 'removed' | 'same' | 'gap'; at?: number; text: string }
+
+/** The changes of the file the panel shows; no `lines` when they could not be read. */
+export type Diff = { id: number; path: string; lines?: DiffLine[] }
+
+/** What the panel shows: a page of the list, one runner's files, or one file's changes. */
+export type View = { page: number; open?: number; filePage: number; file?: string; linePage: number }
 
 /** What had been spent at a time: the runners' tokens and cost, and each limit's percentage. */
 export type Sample = {
@@ -61,6 +67,7 @@ declare module 'claude-code' {
       /** By runner id. */
       files: Shaped<Record<string, Touched>>
       view: Shaped<View>
+      diff: Shaped<Diff | null>
       samples: Shaped<Sample[]>
       spending: Shaped<Spending>
       /** The time the drawings show, moved on by the clock while a runner works. */

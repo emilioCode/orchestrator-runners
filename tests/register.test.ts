@@ -28,7 +28,7 @@ type World = {
   denyStop?: boolean
   keepsWork?: boolean
   /** What git answers in each runner's copy, by the copy's path. */
-  git?: Record<string, { diff?: string; others?: string; counts?: string }>
+  git?: Record<string, { patch?: string; untracked?: string; diff?: string; others?: string; counts?: string }>
   /** How many of the first splits leave a deliverable out. */
   badSplits?: number
 }
@@ -36,6 +36,8 @@ type World = {
 const answerGit = (world: World, argv: readonly string[], cwd = '') => {
   const copy = world.git?.[cwd]
   if (argv.includes('status')) return world.isDirty ? ' M a.ts\n' : ''
+  if (argv.includes('--no-index')) return copy?.untracked ?? ''
+  if (argv.includes('--no-color')) return copy?.patch ?? ''
   if (argv.includes('diff')) return copy?.diff ?? ''
   if (argv.includes('--others')) return copy?.others ?? ''
   if (argv.includes('grep')) return copy?.counts ?? ''
@@ -387,7 +389,14 @@ const EDITED = ':100644 100644 a b M\0src/a.ts\x003\t1\tsrc/a.ts\0'
 
 test('a runner opens to the files it read and changed, and back', async ($, on) => {
   const seen = engine(on, {
-    git: { '/copies/copy-1': { diff: EDITED, others: 'src/new.ts\0', counts: 'src/new.ts\x0012\n' } },
+    git: {
+      '/copies/copy-1': {
+        diff: EDITED,
+        others: 'src/new.ts\0',
+        counts: 'src/new.ts\x0012\n',
+        untracked: '--- /dev/null\n+++ b/src/new.ts\n@@ -0,0 +1 @@\n+const fresh = 1\n',
+      },
+    },
   })
   on('tool.call', { tool: 'Read' }, (_, e) => ({
     result: { type: 'text', file: { filePath: e.file_path, content: '', numLines: 0, startLine: 1, totalLines: 0 } },
@@ -405,6 +414,13 @@ test('a runner opens to the files it read and changed, and back', async ($, on) 
     expect(await ui.find({ type: 'Text', text })).toBeDefined()
   }
   expect(await ui.find({ type: 'Text', text: /x.ts/ })).toBe(undefined)
+  expect(await ui.find({ key: 'file-README.md' })).toBe(undefined)
+  await ui.press({ key: 'file-src/new.ts' })
+  expect(await ui.find({ type: 'Text', text: /^   1 \+ const fresh = 1$/ })).toBeDefined()
+  await ui.press({ key: 'back' })
+  await ui.press({ key: 'file-src/a.ts' })
+  expect(await ui.find({ type: 'Text', text: /No lines to show/ })).toBeDefined()
+  await ui.press({ key: 'back' })
   await ui.press({ key: 'back' })
   expect(await ui.find({ key: 'open-2' })).toBeDefined()
   await ui.unmount()
