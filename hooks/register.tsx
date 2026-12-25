@@ -425,7 +425,7 @@ export const register: Register = (on, options) => {
             {tokenPace !== undefined && ` · ${t.perMinute(tokens(t, Math.round(tokenPace)))}`}
           </Text>
           {money.length > 0 && <Text wrap="wrap">{money.join(' · ')}</Text>}
-          <Text dimColor wrap="wrap">
+          <Text dimColor={limits.length === 0} wrap="wrap">
             {limits.length === 0 ? t.noLimits : limitLines.map(one => one.text).join(' · ')}
           </Text>
           {limitLines.map(
