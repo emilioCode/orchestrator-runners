@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { addSample, byModel, chart, perMinute, timeLeft } from '../hooks/burn'
+import { addSample, byModel, chart, paceOf, perMinute, spark, timeLeft } from '../hooks/burn'
 import type { Sample } from '../types'
 
 const sample = (seconds: number, tokens: number, limit?: number): Sample => ({
@@ -49,4 +49,11 @@ test('sums tokens by model, the largest first', async () => {
       { ...runner, id: 4 },
     ]),
   ).toEqual([{ model: 'b', tokens: 9 }, { model: 'a', tokens: 6 }])
+})
+
+test('draws the recent pace, without the jump of the first context', async () => {
+  expect(paceOf([0, 30_000, 30_100, 30_900, 30_900])).toEqual([100, 800, 0])
+  expect(paceOf([])).toEqual([])
+  expect(spark([100, 800, 0], 5)).toBe('  ▁█▁')
+  expect(spark([9, 9, 1, 2], 2)).toBe('▄█')
 })

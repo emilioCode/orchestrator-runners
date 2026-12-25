@@ -95,8 +95,19 @@ export const byModel = (runners: readonly Runner[]): { model: string; tokens: nu
     .sort((a, b) => b.tokens - a.tokens)
 }
 
-/** A bar of block characters, `share` of it full; anything above zero shows. */
-export const meter = (share: number, columns: number): string => {
-  const full = share > 0 ? Math.min(columns, Math.max(1, Math.round(share * columns))) : 0
-  return '█'.repeat(full) + '░'.repeat(columns - full)
+/**
+ * What was spent between readings of an agent's total. The first reading holds
+ * its whole context, which would dwarf the rest, so it is no pace.
+ */
+export const paceOf = (readings: readonly number[]): number[] =>
+  readings.slice(1).flatMap((value, i) => (readings[i] === 0 ? [] : [Math.max(0, value - readings[i]!)]))
+
+/** The latest values as one line of blocks, against the right edge. */
+export const spark = (values: readonly number[], columns: number): string => {
+  const shown = values.slice(-columns)
+  const most = Math.max(1, ...shown)
+  return shown
+    .map(value => BLOCKS[Math.max(1, Math.ceil((value / most) * 8))])
+    .join('')
+    .padStart(columns)
 }

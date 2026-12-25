@@ -1,18 +1,42 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Language, Runner, Spending } from '../types'
-import { addSample, byModel, chart, meter, perMinute, timeLeft } from './burn'
-import { dollars, facts, isActive, modelName, span, statusText, tokens, totals, totalsText } from './format'
+import type { Language, Runner, Spending, Touched, View } from '../types'
+import { addSample, byModel, chart, paceOf, perMinute, spark, timeLeft } from './burn'
+import { MOST_FILES, conflicts, readDiff, readUntracked, tree, within } from './files'
+import {
+  current,
+  cut,
+  dollars,
+  elapsed,
+  facts,
+  inOrder,
+  isActive,
+  modelName,
+  pageOf,
+  span,
+  statusText,
+  tokens,
+  totals,
+  totalsText,
+} from './format'
 import { parse } from './parse'
 import { SPLIT_SCHEMA, readParts, runnerPrompt, splitPrompt } from './split'
 import type { Part } from './split'
 import { textFor } from './text'
-
+import type { Text as Texts } from './text'
 
 // Change the tag when a Runner's fields change: it declines older stored values.
 const runners = atom({ plugin: 'orchestrator-runners', key: 'runners' } as const, [], {
-  shape: 'runners-2',
+  shape: 'runners-3',
+})
+const noFiles: Record<string, Touched> = {}
+const files = atom({ plugin: 'orchestrator-runners', key: 'files' } as const, noFiles, {
+  shape: 'files-1',
+})
+const firstView: View = { page: 0, filePage: 0 }
+const view = atom({ plugin: 'orchestrator-runners', key: 'view' } as const, firstView, {
+  shape: 'view-1',
 })
 const samples = atom({ plugin: 'orchestrator-runners', key: 'samples' } as const, [], {
   shape: 'samples-1',
@@ -34,14 +58,18 @@ const speak = async ($: EngineInterface, chosen: Language) => {
   await $.store.set('language', chosen)
 }
 
+// Not a theme key: every theme has its own accent, and this one means "at work".
+const BLUE = '#4a9eff'
 const COLOR = {
   starting: 'inactive',
-  running: 'claude',
+  running: BLUE,
   done: 'success',
   failed: 'error',
   stopped: 'inactive',
 } as const
 
+const PAGE = 5
+const PACE_COLUMNS = 8
 const PANE = 'orchestrator-runners'
 const openPanel = async ($: EngineInterface) => {
   await refresh($)
@@ -66,6 +94,8 @@ const refresh = async ($: EngineInterface) => {
         model: agent.model ?? one.model,
         tokens: Math.max(agent.tokenCount, one.tokens ?? 0),
         usd: agent.cost?.usd ?? one.usd,
+        // The engine goes on reading an ended agent, which would flatten its line.
+        pace: isActive(one) && agent.tokenSamples.length > 1 ? paceOf(agent.tokenSamples) : one.pace,
       }
     }),
   )
@@ -86,6 +116,35 @@ const refresh = async ($: EngineInterface) => {
   await update($, shownAt, () => now)
 }
 
+/** Reads from git what the runner changed, by whatever means it did. */
+const scan = async ($: EngineInterface, id: number) => {
+  const before = (await read($, runners)).find(one => one.id === id)
+  if (!before?.worktree) return
+  const git = (...args: string[]) =>
+    // Without the lock, the runner's own git commands never wait for this one.
+    $.process.run(['git', '--no-optional-locks', '--literal-pathspecs', ...args], {
+      cwd: before.worktree!.path,
+    })
+  const [diff, others] = await Promise.all([
+    git('diff', '--raw', '--numstat', '-z', '--no-renames', '--no-ext-diff', before.base || 'HEAD'),
+    git('ls-files', '--others', '--exclude-standard', '-z'),
+  ])
+  if (diff.exitCode !== 0 || others.exitCode !== 0) return
+  const paths = others.stdout.split('\0').filter(Boolean).slice(0, MOST_FILES)
+  const counts =
+    paths.length === 0
+      ? ''
+      : (await git('grep', '--untracked', '-I', '-c', '-z', '-e', '', '--', ...paths)).stdout
+  const changes = [...readDiff(diff.stdout), ...readUntracked(others.stdout, counts)]
+  // A reading begun while it worked must not replace the one made at its end.
+  const after = (await read($, runners)).find(one => one.id === id)
+  if (after?.status !== before.status) return
+  await update($, files, all => ({ ...all, [id]: { reads: all[id]?.reads ?? [], changes } }))
+}
+
+const SCAN_EVERY = 5000
+let scannedAt = 0
+
 let ticking: { cancel: () => void } | undefined
 
 /** Refreshes every second for as long as a runner works. */
@@ -93,16 +152,22 @@ const watch = ($: EngineInterface) => {
   ticking ??= $.clock.every(1000, () => {
     void (async () => {
       await refresh($)
-      if (!(await read($, runners)).some(isActive)) {
+      const active = (await read($, runners)).filter(isActive)
+      if (active.length === 0) {
         ticking?.cancel()
         ticking = undefined
       }
+      const now = await $.clock.now()
+      if (now - scannedAt < SCAN_EVERY) return
+      scannedAt = now
+      await Promise.all(active.map(one => scan($, one.id)))
     })().catch(() => {})
   })
 }
 
 /** Removes the runner's worktree when it holds no work; one with changes stays. */
 const tidy = async ($: EngineInterface, id: number) => {
+  await scan($, id).catch(() => {})
   const worktree = (await read($, runners)).find(one => one.id === id)?.worktree
   if (!worktree) return
   const answer = await $.vcs.release({
@@ -200,6 +265,7 @@ const launch = async (
 
   const parts = await split($, count, task, cwd)
   if (typeof parts === 'string') return parts
+  const head = await $.process.run(['git', 'rev-parse', 'HEAD'], { cwd })
 
   const startedAt = await $.clock.now()
   let fresh: Runner[] = []
@@ -211,10 +277,12 @@ const launch = async (
       title: part.title,
       status: 'starting' as const,
       startedAt,
+      base: head.stdout.trim() || undefined,
     }))
     return [...list, ...fresh]
   })
   await update($, shownAt, () => startedAt)
+  await update($, view, () => firstView)
   watch($)
   // On the main screen a pane would cover the conversation, so there the band stands alone.
   if (isDocked) void openPanel($)
@@ -268,6 +336,13 @@ const stop = async ($: EngineInterface, id?: number) => {
   return lines.join('\n')
 }
 
+/** The warning that runners changed the same file, when some did. */
+const conflictText = async ($: EngineInterface, t: Texts) => {
+  const found = conflicts(current(await read($, runners)), await read($, files))
+  const [first] = found
+  return first && t.conflict(first.path, first.ids, found.length - 1)
+}
+
 export const register: Register = (on, options) => {
   const max = Number(options.maxRunners ?? 10)
 
@@ -294,7 +369,14 @@ export const register: Register = (on, options) => {
         return { text: `${t.usage[command.error]}\n\n${t.help}` }
       case 'status':
         await refresh($)
-        return { text: statusText(t, await read($, runners), await $.clock.now()) }
+        return {
+          text: [
+            statusText(t, await read($, runners), await $.clock.now()),
+            await conflictText($, t),
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+        }
       case 'panel': {
         const { isPlaced } = await openPanel($)
         return { text: isPlaced ? t.panelOpened : t.panelMissing }
@@ -326,6 +408,20 @@ export const register: Register = (on, options) => {
     return result
   })
 
+  on('tool.call', { tool: 'Read' }, async ($, e, next) => {
+    const result = await next(e)
+    if (!e.agentId || result.deny !== undefined) return result
+    const runner = (await read($, runners)).find(one => one.agentId === e.agentId)
+    const path = runner?.worktree && within(runner.worktree.path, e.file_path)
+    if (!runner || !path) return result
+    await update($, files, all => {
+      const { reads, changes } = all[runner.id] ?? { reads: [], changes: [] }
+      if (reads.includes(path) || reads.length >= MOST_FILES) return all
+      return { ...all, [runner.id]: { reads: [...reads, path], changes } }
+    })
+    return result
+  })
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const list = await read($, runners)
     const batch = list.at(-1)?.batch
@@ -335,11 +431,11 @@ export const register: Register = (on, options) => {
     const { Box, Button, Text } = $.ui.resolve(e)
     const t = await texts($)
     // Earlier launches have had their say, unless one of their runners still works.
-    const sum = totals(list.filter(one => one.batch === batch || isActive(one)), await read($, shownAt))
+    const sum = totals(current(list), await read($, shownAt))
     return (
       <Box gap={2}>
         <Text bold>
-          {t.counts(sum.active, sum.ended)}
+          {t.counts(sum.active, sum.ended, sum.failed)}
         </Text>
         <Text>{totalsText(t, sum)}</Text>
         <Button key="panel" label="Panel" onPress={() => openPanel($)} />
@@ -372,8 +468,100 @@ export const register: Register = (on, options) => {
       )
     }
 
+    const shown = await read($, view)
+    const isTerminal = e.surface === 'terminal'
+    /**
+     * The pressed button goes with the old view, and the keyboard with it: the pane
+     * takes it back, on a button of the new view.
+     */
+    const go = async (change: Partial<View>, key: string) => {
+      await update($, view, one => ({ ...one, ...change }))
+      void $.ui
+        .open({ id: PANE, title: 'Runners', focus: true })
+        .then(() => $.ui.focus({ requestId: PANE, key }))
+        .catch(() => {})
+    }
+    /** Previous and next, for a list of more than one page. */
+    const pager = ({ page, pages }: { page: number; pages: number }, key: 'page' | 'filePage') =>
+      pages > 1 && (
+        <Box gap={2}>
+          {page > 0 && (
+            <Button key="previous" hotkey="p" label={t.previous} onPress={() => go({ [key]: page - 1 }, page > 1 ? 'previous' : 'next')} />
+          )}
+          <Text dimColor>{t.page(page + 1, pages)}</Text>
+          {page < pages - 1 && (
+            <Button key="next" hotkey="n" label={t.next} onPress={() => go({ [key]: page + 1 }, page < pages - 2 ? 'next' : 'previous')} />
+          )}
+        </Box>
+      )
+
+    const opened = list.find(one => one.id === shown.open)
+    if (opened) {
+      const touched = (await read($, files))[opened.id]
+      const shared = new Set(conflicts(current(list), await read($, files)).map(one => one.path))
+      const note = opened.status === 'failed' ? opened.note?.split('\n')[0] : undefined
+      const rows = isTerminal ? Math.max(4, e.props.scroll.bodyRows - (note ? 7 : 6)) : 20
+      const lines = pageOf(touched ? tree(touched) : [], shown.filePage, rows)
+      return (
+        <Box flexDirection="column">
+          <Box justifyContent="space-between" gap={2}>
+            <Button key="back" hotkey="b" label={t.back} onPress={() => go({ open: undefined }, `open-${opened.id}`)} />
+            <Box gap={1} flexShrink={0}>
+              {opened.status === 'running' && (
+                <Button key={`stop-${opened.id}`} label={t.stop} onPress={() => stop($, opened.id)} />
+              )}
+              {languageSwitch}
+            </Box>
+          </Box>
+          <Box justifyContent="space-between" gap={2}>
+            <Text bold wrap="truncate-end">
+              {opened.id} {opened.title}
+            </Text>
+            <Box flexShrink={0}>
+              <Text color={COLOR[opened.status]}>{t.status[opened.status]}</Text>
+            </Box>
+          </Box>
+          <Text wrap="truncate-end">{facts(t, opened, now)}</Text>
+          {opened.worktree && (
+            <Text dimColor wrap="truncate-start">
+              {opened.worktree.path}
+            </Text>
+          )}
+          {note !== undefined && (
+            <Text color="error" wrap="truncate-end">
+              {note}
+            </Text>
+          )}
+          {lines.items.length === 0 && (
+            <Text dimColor>{isActive(opened) ? t.noFiles : t.noFilesEnded}</Text>
+          )}
+          {lines.items.map(line =>
+            'folder' in line ? (
+              <Text wrap="truncate-start">{line.folder}</Text>
+            ) : (
+              <Box justifyContent="space-between" gap={2} paddingLeft={line.isNested ? 2 : 0}>
+                <Text
+                  color={shared.has(line.path) ? 'warning' : undefined}
+                  dimColor={line.kind === 'read'}
+                  wrap="truncate-end"
+                >
+                  {line.name}
+                </Text>
+                <Box flexShrink={0}>
+                  <Text dimColor={line.kind === 'read'}>
+                    {t.file[line.kind]}
+                    {line.added !== undefined && ` +${line.added} −${line.removed}`}
+                  </Text>
+                </Box>
+              </Box>
+            ),
+          )}
+          {pager(lines, 'filePage')}
+        </Box>
+      )
+    }
+
     const sum = totals(list, now)
-    const most = Math.max(1, ...list.map(one => one.tokens ?? 0))
     const readings = await read($, samples)
     const { usd, limits } = await read($, spending)
     const isWorking = sum.active > 0
@@ -390,7 +578,7 @@ export const register: Register = (on, options) => {
       usd !== undefined && t.session(dollars(t, usd)),
       usdPace !== undefined && t.perHour(dollars(t, usdPace * 60)),
     ].filter(Boolean)
-    const limitLines = limits.map(({ kind, percentUsed, resetsAt }) => {
+    const limitLines = limits.map(({ kind, percentUsed, resetsAt }, i) => {
       const resetsIn = resetsAt === undefined ? undefined : Date.parse(resetsAt) - now
       const left = isWorking ? timeLeft(readings, kind) : undefined
       return {
@@ -398,6 +586,7 @@ export const register: Register = (on, options) => {
           t.shortLimits[kind] ?? kind,
           Math.round(percentUsed),
           resetsIn !== undefined && resetsIn > 0 ? span(resetsIn) : undefined,
+          i === 0,
         ),
         warning:
           left !== undefined && (resetsIn === undefined || left < resetsIn)
@@ -406,15 +595,18 @@ export const register: Register = (on, options) => {
       }
     })
     // Without the blank line, a warning leaves the panel as short as it was.
-    const hasWarning = limitLines.some(one => one.warning !== undefined)
-    // The latest launch first, and its runners in order.
-    const ordered = [...list].sort((a, b) => b.batch - a.batch || a.id - b.id)
+    const conflict = await conflictText($, t)
+    const hasWarning = conflict !== undefined || limitLines.some(one => one.warning !== undefined)
+    const paged = pageOf(inOrder(list), shown.page, PAGE)
+    // Every row keeps the width of its button, so that the columns line up.
+    const stopColumns = t.stop.length + 4
+    const titleColumns = Math.max(12, e.props.bodyColumns - stopColumns - PACE_COLUMNS - 32)
 
     return (
       <Box flexDirection="column" rowGap={hasWarning ? 0 : 1}>
         <Box flexDirection="column">
           <Box justifyContent="space-between" gap={2}>
-            <Text bold>{t.counts(sum.active, sum.ended)}</Text>
+            <Text bold>{t.counts(sum.active, sum.ended, sum.failed)}</Text>
             <Box gap={1} flexShrink={0}>
               {sum.active > 0 && <Button key="stop-all" label={t.stopAll} onPress={() => stop($)} />}
               {languageSwitch}
@@ -439,42 +631,55 @@ export const register: Register = (on, options) => {
           <Box gap={1}>
             <Text>{t.burn}</Text>
             <Box mono flexShrink={0}>
-              <Text color="claude">{chart(readings, now, 30, 1)[0]}</Text>
+              <Text color={BLUE}>{chart(readings, now, 30, 1)[0]}</Text>
             </Box>
             <Text dimColor wrap="truncate-end">
               {burnNote}
             </Text>
           </Box>
+          {conflict !== undefined && (
+            <Text color="warning" wrap="truncate-end">
+              {conflict}
+            </Text>
+          )}
         </Box>
-        <Box flexDirection="column" rowGap={e.surface === 'terminal' ? 0 : 1}>
-          {ordered.map(runner => (
-            <Box flexDirection="column">
-              <Box justifyContent="space-between" gap={2}>
-                <Text bold wrap="truncate-end">
-                  {runner.id} {runner.title}
-                </Text>
-                <Box gap={1} flexShrink={0}>
-                  <Text color={COLOR[runner.status]}>{t.status[runner.status]}</Text>
+        <Box flexDirection="column" rowGap={isTerminal ? 0 : 1}>
+          {paged.items.map(runner => (
+            <Box justifyContent="space-between" gap={1}>
+              <Box gap={1}>
+                <Text color={COLOR[runner.status]}>{t.status[runner.status].slice(0, 1)}</Text>
+                <Button
+                  key={`open-${runner.id}`}
+                  plain
+                  label={cut(`${runner.id} ${runner.title}`, titleColumns)}
+                  onPress={async () => {
+                    await go({ open: runner.id, filePage: 0 }, 'back')
+                    await scan($, runner.id)
+                  }}
+                />
+              </Box>
+              <Box gap={1} flexShrink={0}>
+                <Box mono gap={1}>
+                  <Text color={isActive(runner) ? BLUE : 'inactive'}>
+                    {spark(runner.pace ?? [], PACE_COLUMNS)}
+                  </Text>
+                  <Text>
+                    {[
+                      (runner.tokens === undefined ? '' : tokens(t, runner.tokens)).padStart(6),
+                      elapsed((runner.endedAt ?? now) - runner.startedAt).padStart(5),
+                      (runner.usd === undefined ? '' : dollars(t, runner.usd)).padStart(6),
+                    ].join(' ')}
+                  </Text>
+                </Box>
+                <Box width={isTerminal ? stopColumns : undefined}>
                   {runner.status === 'running' && (
                     <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
                   )}
                 </Box>
               </Box>
-              <Box gap={1}>
-                <Box mono flexShrink={0}>
-                  <Text color="claude">{meter((runner.tokens ?? 0) / most, 10)}</Text>
-                </Box>
-                <Text dimColor wrap="truncate-end">
-                  {facts(t, runner, now)}
-                </Text>
-              </Box>
-              {runner.status === 'failed' && runner.note !== undefined && (
-                <Text color="error" wrap="wrap">
-                  {runner.note.split('\n')[0]}
-                </Text>
-              )}
             </Box>
           ))}
+          {pager(paged, 'page')}
         </Box>
       </Box>
     )
