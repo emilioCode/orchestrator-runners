@@ -19,10 +19,21 @@ export const dollars = (t: Text, usd: number): string =>
 export const modelName = (model: string): string =>
   model.replace(/^claude-/, '').replace(/-\d{8}$/, '')
 
-/** Model, tokens, time and cost of one runner; what is not known yet is left out. */
+/** `claude-haiku-5-5` reads as `haiku`: the name alone, for a narrow column. */
+export const modelFamily = (model: string): string => {
+  const name = model.replace(/^.*claude-/, '')
+  return name.match(/[a-z]{3,}/i)?.[0] ?? name
+}
+
+/** An effort level in five columns or fewer. */
+export const shortEffort = (effort: string | number): string =>
+  effort === 'medium' ? 'med' : String(effort).slice(0, 5)
+
+/** Model, effort, tokens, time and cost of one runner; what is not known yet is left out. */
 export const facts = (t: Text, runner: Runner, now: number): string =>
   [
     runner.model && modelName(runner.model),
+    runner.effort !== undefined && t.effort(runner.effort),
     runner.tokens !== undefined && `${tokens(t, runner.tokens)} tokens`,
     elapsed((runner.endedAt ?? now) - runner.startedAt),
     runner.usd !== undefined && dollars(t, runner.usd),

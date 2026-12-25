@@ -11,9 +11,13 @@ export type Runner = {
   /** Absent until the subagent has started. */
   agentId?: string
   model?: string
+  /** What its latest request carried; absent on a model that takes none. */
+  effort?: string | number
   /** As last read from the engine, which forgets an agent some time after it ends. */
   tokens?: number
   usd?: number
+  /** Steps of its own plan, as the runner reports them. */
+  progress?: { done: number; total: number }
   /** Tokens spent between its latest readings, about five seconds apart. */
   pace?: number[]
   startedAt: number
@@ -81,8 +85,6 @@ declare module 'claude-code' {
       spending: Shaped<Spending>
       /** The time the drawings show, moved on by the clock while a runner works. */
       now: number
-      /** The last launch whose band the person hid. */
-      hiddenBatch: number
       /** Kept in the mod's store too, for the next sessions. */
       language: Language
     }

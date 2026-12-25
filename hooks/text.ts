@@ -6,7 +6,7 @@ const en = {
   help: [
     '/runners <N> <task>   split the task and launch N runners',
     '/runners status       show every runner',
-    '/runners panel        open the live panel',
+    '/runners panel        open the costs pane',
     '/runners stop [id]    stop one runner, or all of them',
     '/runners lang <en|es> change the language',
   ].join('\n'),
@@ -45,7 +45,10 @@ const en = {
   none: 'No runners yet. Try /runners 3 <task>.',
   stop: 'Stop',
   stopAll: 'Stop all',
-  hide: 'Hide',
+  close: 'Close',
+  costs: 'Costs',
+  effort: (level: string | number) => `effort ${level}`,
+  progress: 'Progress',
   burn: 'Burn',
   burnWindow: 'last 5 min',
   perMinute: (tokens: string) => `${tokens}/min`,
@@ -53,6 +56,9 @@ const en = {
   perHour: (usd: string) => `runners ${usd}/h`,
   shortLimits: { five_hour: 'Session limit', seven_day: 'Week', spend_limit: 'Spend' } as Record<string, string>,
   limits: { five_hour: 'session limit', seven_day: 'weekly limit', spend_limit: 'Spend limit' } as Record<string, string>,
+  /** Every limit, on the panel's own line. */
+  limitNames: { five_hour: 'session', seven_day: '7 d', spend_limit: 'spend' } as Record<string, string>,
+  allLimits: (list: string) => `Limits: ${list}`,
   // Said in full once, so that the limits fit on one line.
   limit: (name: string, percent: number, resets?: string, isFirst = true) =>
     `${name}: ${percent}%${resets === undefined ? '' : ` (${isFirst ? 'resets in' : 'in'} ${resets})`}`,
@@ -87,7 +93,7 @@ const es: Text = {
   help: [
     '/runners <N> <tarea>  divide la tarea y lanza N runners',
     '/runners status       muestra todos los runners',
-    '/runners panel        abre el panel en vivo',
+    '/runners panel        abre el panel de costos',
     '/runners stop [id]    detiene un runner, o todos',
     '/runners lang <en|es> cambia el idioma',
   ].join('\n'),
@@ -126,7 +132,10 @@ const es: Text = {
   none: 'Todavía no hay runners. Prueba /runners 3 <tarea>.',
   stop: 'Detener',
   stopAll: 'Detener todos',
-  hide: 'Ocultar',
+  close: 'Cerrar',
+  costs: 'Costos',
+  effort: (level: string | number) => `effort ${level}`,
+  progress: 'Progreso',
   burn: 'Quemado',
   burnWindow: 'últimos 5 min',
   perMinute: tokens => `${tokens}/min`,
@@ -134,6 +143,8 @@ const es: Text = {
   perHour: usd => `runners ${usd}/h`,
   shortLimits: { five_hour: 'Límite de sesión', seven_day: 'Semana', spend_limit: 'Gasto' },
   limits: { five_hour: 'límite de sesión', seven_day: 'límite semanal', spend_limit: 'límite de gasto' },
+  limitNames: { five_hour: 'sesión', seven_day: '7 d', spend_limit: 'gasto' },
+  allLimits: list => `Límites: ${list}`,
   limit: (name, percent, resets, isFirst = true) =>
     `${name}: ${percent}%${resets === undefined ? '' : ` (${isFirst ? 'reinicia en' : 'en'} ${resets})`}`,
   noLimits: 'Claude Code no ha informado límites en esta sesión.',
