@@ -14,7 +14,9 @@ import {
   facts,
   inOrder,
   isActive,
+  modelFamily,
   modelName,
+  shortEffort,
   pageOf,
   span,
   statusText,
@@ -23,6 +25,7 @@ import {
   totalsText,
 } from './format'
 import { parse } from './parse'
+import { filled, PROGRESS_REQUEST, progressSpec, readProgress } from './progress'
 import { SPLIT_SCHEMA, readParts, runnerPrompt, splitPrompt } from './split'
 import type { Part } from './split'
 import { textFor } from './text'
@@ -52,7 +55,6 @@ const spending = atom({ plugin: 'orchestrator-runners', key: 'spending' } as con
   shape: 'spending-2',
 })
 const shownAt = atom({ plugin: 'orchestrator-runners', key: 'now' } as const, 0)
-const hiddenBatch = atom({ plugin: 'orchestrator-runners', key: 'hiddenBatch' } as const, 0)
 
 const language = atom({ plugin: 'orchestrator-runners', key: 'language' } as const, 'en')
 
@@ -85,11 +87,30 @@ const COLOR = {
 } as const
 
 const PAGE = 5
+const MODEL_COLUMNS = 6
+const EFFORT_COLUMNS = 5
+
+/** Rows a page takes: all when they fit, else one fewer, for the page buttons. */
+const fitting = (count: number, room: number, most: number) =>
+  count <= Math.min(most, room) ? Math.max(1, count) : Math.max(1, Math.min(most, room - 1))
 const PACE_COLUMNS = 8
+const BAR_COLUMNS = 8
 const PANE = 'orchestrator-runners'
+/** Opens the pane; first of all, as the engine seats at any width only what a press asks. */
+/** Above the prompt the pane stays low, so that the list fits under it; a file's lines may take more. */
+const paneRows = (file: string | undefined) => (file === undefined ? 6 : undefined)
+
 const openPanel = async ($: EngineInterface) => {
+  const { file } = await read($, view)
+  const answer = await $.ui.open({ id: PANE, title: 'Runners', rows: paneRows(file) })
   await refresh($)
-  return $.ui.open({ id: PANE, title: 'Runners' })
+  return answer
+}
+
+/** The pane's own button: no `ui.close` hook of this plugin hears its own call. */
+const closePanel = async ($: EngineInterface) => {
+  await $.ui.close({ id: PANE })
+  await update($, view, one => ({ ...one, open: undefined, file: undefined }))
 }
 
 const patch = ($: EngineInterface, id: number, change: Partial<Runner>) =>
@@ -108,6 +129,7 @@ const refresh = async ($: EngineInterface) => {
       return {
         ...one,
         model: agent.model ?? one.model,
+        effort: agent.lastRequest ? agent.lastRequest.effort : one.effort,
         tokens: Math.max(agent.tokenCount, one.tokens ?? 0),
         usd: agent.cost?.usd ?? one.usd,
         // The engine goes on reading an ended agent, which would flatten its line.
@@ -181,6 +203,19 @@ const scan = async ($: EngineInterface, id: number) => {
   if (after?.status !== before.status) return
   await update($, files, all => ({ ...all, [id]: { reads: [], ...all[id], changes } }))
   await readShown($, id)
+}
+
+/** Shows a runner, or one of its files, in the pane; with neither, the costs. */
+const show = async ($: EngineInterface, what: Pick<View, 'open' | 'file'>) => {
+  await update($, view, one => ({
+    ...one,
+    open: what.open,
+    file: what.file,
+    filePage: 0,
+    linePage: 0,
+  }))
+  await openPanel($)
+  if (what.open !== undefined) await scan($, what.open)
 }
 
 const SCAN_EVERY = 5000
@@ -264,7 +299,11 @@ const start = async (
     const { path, vcs, branch } = copy
     await patch($, runner.id, { worktree: { name, path, vcs, branch } })
 
-    const agent = await $.agent.spawn({ prompt, description: runner.title, cwd: path })
+    const agent = await $.agent.spawn({
+      prompt: `${prompt}\n\n${PROGRESS_REQUEST}`,
+      description: runner.title,
+      cwd: path,
+    })
     if (agent.deny !== undefined || !agent.agentId) {
       await fail(agent.deny ?? t.notStarted)
       return await tidy($, runner.id)
@@ -285,7 +324,6 @@ const launch = async (
   count: number,
   task: string,
   max: number,
-  isDocked: boolean,
 ) => {
   const t = await texts($)
   const { concurrent, isBackgroundEnabled } = await $.agent.limits()
@@ -323,10 +361,9 @@ const launch = async (
     return [...list, ...fresh]
   })
   await update($, shownAt, () => startedAt)
-  await update($, view, () => firstView)
+  // The pane keeps the runner it shows.
+  await update($, view, ({ open, file }) => ({ ...firstView, open, file }))
   watch($)
-  // On the main screen a pane would cover the conversation, so there the band stands alone.
-  if (isDocked) void openPanel($)
   // One at a time: git locks the repository while it adds a worktree.
   for (const [i, runner] of fresh.entries()) {
     const part = parts[i]!
@@ -377,6 +414,21 @@ const stop = async ($: EngineInterface, id?: number) => {
   return lines.join('\n')
 }
 
+/** The limits that the pace of the readings would use up before they start over. */
+const limitWarnings = (
+  t: Texts,
+  limits: Spending['limits'],
+  readings: Parameters<typeof timeLeft>[0],
+  now: number,
+): string[] =>
+  limits.flatMap(({ kind, resetsAt }) => {
+    const resetsIn = resetsAt === undefined ? undefined : Date.parse(resetsAt) - now
+    const left = timeLeft(readings, kind)
+    return left !== undefined && (resetsIn === undefined || left < resetsIn)
+      ? [t.runsOut(t.limits[kind] ?? kind, span(left))]
+      : []
+  })
+
 const isDone = (result: { deny?: string; isError?: true }) =>
   result.deny === undefined && !result.isError
 
@@ -415,22 +467,39 @@ const conflictText = async ($: EngineInterface, t: Texts) => {
   return first && t.conflict(first.path, first.ids, found.length - 1)
 }
 
+/** The person's language and layout, as they last chose them. */
+const recall = async ($: EngineInterface) => {
+  const stored = await $.store.get('language')
+  if (stored === 'en' || stored === 'es') await update($, language, () => stored)
+  const arranged = await $.store.get('layout')
+  if (arranged === 'list' || arranged === 'tree') await update($, layout, () => arranged)
+}
+
 export const register: Register = (on, options) => {
   const max = Number(options.maxRunners ?? 10)
 
   on('session.start', async ($, e, next) => {
-    const stored = await $.store.get('language')
-    if (stored === 'en' || stored === 'es') await update($, language, () => stored)
-    const arranged = await $.store.get('layout')
-    if (arranged === 'list' || arranged === 'tree') await update($, layout, () => arranged)
+    await recall($)
     const t = await texts($)
     await $.command.register({
       name: 'runners',
       description: t.description,
     })
+    await $.tool.register(progressSpec)
+    void refresh($).catch(() => {})
     // A reload drops the timer while the runners go on.
     if ((await read($, runners)).some(isActive)) watch($)
     return next(e)
+  })
+
+  // `/clear` empties the state and fires no `session.start`.
+  on('classic.SessionStart', async ($, e, next) => {
+    const result = await next(e)
+    if (e.source === 'clear') {
+      await recall($)
+      void refresh($).catch(() => {})
+    }
+    return result
   })
 
   on('command.run', { command: 'runners' }, async ($, e) => {
@@ -452,6 +521,7 @@ export const register: Register = (on, options) => {
             .join('\n\n'),
         }
       case 'panel': {
+        await update($, view, one => ({ ...one, open: undefined, file: undefined }))
         const { isPlaced } = await openPanel($)
         return { text: isPlaced ? t.panelOpened : t.panelMissing }
       }
@@ -462,14 +532,17 @@ export const register: Register = (on, options) => {
         return { text: await stop($, command.id) }
       case 'launch':
         return {
-          text: await launch($, command.count, command.task, max, e.presentation.isFullscreen),
+          text: await launch($, command.count, command.task, max),
         }
     }
   })
 
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
-    if (!e.agentId) return result
+    if (!e.agentId) {
+      void refresh($).catch(() => {})
+      return result
+    }
     const runner = (await read($, runners)).find(one => one.agentId === e.agentId)
     if (!runner || runner.status === 'stopped') return result
     await refresh($)
@@ -498,31 +571,33 @@ export const register: Register = (on, options) => {
     return result
   })
 
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const list = await read($, runners)
-    const batch = list.at(-1)?.batch
-    if (batch === undefined || e.props.hasSurvey) return next(e)
-    if ((await read($, hiddenBatch)) >= batch && !list.some(isActive)) return next(e)
-
-    const { Box, Button, Text } = $.ui.resolve(e)
-    const t = await texts($)
-    // Earlier launches have had their say, unless one of their runners still works.
-    const sum = totals(current(list), await read($, shownAt))
-    return (
-      <Box gap={2}>
-        <Text bold>
-          {t.counts(sum.active, sum.ended, sum.failed)}
-        </Text>
-        <Text>{totalsText(t, sum)}</Text>
-        <Button key="panel" label="Panel" onPress={() => openPanel($)} />
-        {sum.active === 0 && (
-          <Button key="hide" label={t.hide} onPress={() => update($, hiddenBatch, () => batch)} />
-        )}
-      </Box>
+  // Only the runners report; the main conversation never sees the tool.
+  on('tool.offer', { tool: /^mcp__orchestrator-runners__progress$/ }, async ($, e, next) =>
+    e.agentId === undefined ? { isOffered: false } : next(e),
+  )
+  // Answered here, it asks for no permission: it changes nothing but the panel.
+  on('tool.call', { tool: /^mcp__orchestrator-runners__progress$/ }, async ($, e) => {
+    const progress = readProgress(e as { done?: unknown; total?: unknown })
+    if (!progress) return { deny: 'Use whole numbers: 0 <= done <= total, and total from 1 to 99.' }
+    await update($, runners, list =>
+      list.map(one =>
+        e.agentId !== undefined && one.agentId === e.agentId ? { ...one, progress } : one,
+      ),
     )
+    return { result: 'Noted.' }
   })
 
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+  on('ui.close', async ($, e, next) => {
+    const result = await next(e)
+    if (e.id === PANE) {
+      await update($, view, one => ({ ...one, open: undefined, file: undefined }))
+    }
+    return result
+  })
+
+  // The main panel: always above the prompt, with or without runners.
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.props.hasSurvey) return next(e)
     const { Box, Button, Text } = $.ui.resolve(e)
     const chosen = await read($, language)
     const t = textFor(chosen)
@@ -535,17 +610,304 @@ export const register: Register = (on, options) => {
     )
     const list = await read($, runners)
     const now = await read($, shownAt)
+    const isTree = (await read($, layout)) === 'tree'
+    const { usd, limits, model } = await read($, spending)
+    const readings = await read($, samples)
+    const sum = totals(list, now)
+    const limitText =
+      limits.length > 0 &&
+      t.allLimits(
+        limits
+          .map(one => `${t.limitNames[one.kind] ?? one.kind} ${Math.round(one.percentUsed)}%`)
+          .join(' · '),
+      )
+    const costs = <Button key="costs" hotkey="c" label={t.costs} onPress={() => show($, {})} />
+    const layoutSwitch = (
+      <Button
+        key="layout"
+        hotkey="v"
+        label={isTree ? t.list : t.tree}
+        onPress={() => arrange($, isTree ? 'list' : 'tree')}
+      />
+    )
     if (list.length === 0) {
       return (
-        <Box flexDirection="column" rowGap={1}>
-          <Text dimColor>{t.none}</Text>
-          <Box>{languageSwitch}</Box>
+        <Box flexDirection="column">
+          <Box justifyContent="space-between" gap={2}>
+            <Text bold wrap="truncate-end">
+              {t.none}
+            </Text>
+            <Box flexShrink={0}>{languageSwitch}</Box>
+          </Box>
+          <Box justifyContent="space-between" gap={2}>
+            <Text dimColor wrap="truncate-end">
+              {[usd !== undefined && t.session(dollars(t, usd)), limitText].filter(Boolean).join(' · ')}
+            </Text>
+            <Box flexShrink={0}>{costs}</Box>
+          </Box>
         </Box>
       )
     }
 
     const shown = await read($, view)
     const isTerminal = e.surface === 'terminal'
+    const shared = new Set(conflicts(current(list), await read($, files)).map(one => one.path))
+    const tokenPace = sum.active > 0 ? perMinute(readings, 'tokens', now) : undefined
+    const warnings = [
+      await conflictText($, t),
+      ...(sum.active > 0 ? limitWarnings(t, limits, readings, now) : []),
+    ].filter(Boolean)
+    const effortColumns = list.some(one => one.effort !== undefined) ? EFFORT_COLUMNS + 1 : 0
+    /** The model's short name and its effort; the opened runner shows them whole. */
+    const modelCell = ({ model: name, effort }: Runner) => (
+      <Box mono flexShrink={0}>
+        <Text dimColor>
+          {(name === undefined ? '' : modelFamily(name)).slice(0, MODEL_COLUMNS).padEnd(MODEL_COLUMNS)}
+          {effortColumns > 0 &&
+            ` ${effort === undefined ? '' : shortEffort(effort)}`.padEnd(effortColumns)}
+        </Text>
+      </Box>
+    )
+    /** Tokens, time and cost, each in a column of its own. */
+    const figures = (words: Texts, runner: Runner, at: number) => (
+      <Box mono>
+        <Text>
+          {[
+            (runner.tokens === undefined ? '' : tokens(words, runner.tokens)).padStart(6),
+            elapsed((runner.endedAt ?? at) - runner.startedAt).padStart(5),
+            (runner.usd === undefined ? '' : dollars(words, runner.usd)).padStart(6),
+          ].join(' ')}
+        </Text>
+      </Box>
+    )
+
+    /** Both buttons stay on every page: one that went would take the keyboard with it. */
+    const pager = ({ page, pages }: { page: number; pages: number }, key: 'page' | 'treePage') =>
+      pages > 1 && (
+        <Box gap={2}>
+          <Button
+            key="previous"
+            hotkey="p"
+            label={t.previous}
+            dimColor={page === 0}
+            onPress={() => update($, view, one => ({ ...one, [key]: Math.max(0, page - 1) }))}
+          />
+          <Text dimColor>{t.page(page + 1, pages)}</Text>
+          <Button
+            key="next"
+            hotkey="n"
+            label={t.next}
+            dimColor={page === pages - 1}
+            onPress={() => update($, view, one => ({ ...one, [key]: Math.min(pages - 1, page + 1) }))}
+          />
+        </Box>
+      )
+    const summary = [totalsText(t, sum), limitText].filter(Boolean).join(' · ')
+    const paceText = tokenPace !== undefined && t.perMinute(tokens(t, Math.round(tokenPace)))
+    // Whole or not at all: the costs show it too.
+    const isPaceShown =
+      paceText && summary.length + paceText.length + t.costs.length + 9 <= e.props.bodyColumns
+    const head = (
+      <Box flexDirection="column">
+        <Box justifyContent="space-between" gap={2}>
+          <Text bold wrap="truncate-end">
+            {t.counts(sum.active, sum.ended, sum.failed)}
+          </Text>
+          <Box gap={1} flexShrink={0}>
+            {sum.active > 0 && <Button key="stop-all" label={t.stopAll} onPress={() => stop($)} />}
+            {layoutSwitch}
+            {languageSwitch}
+          </Box>
+        </Box>
+        <Box justifyContent="space-between" gap={2}>
+          <Text wrap="truncate-end">
+            {isPaceShown ? `${summary} · ${paceText}` : summary}
+          </Text>
+          <Box flexShrink={0}>{costs}</Box>
+        </Box>
+        {warnings.map(text => (
+          <Text color="warning" wrap="truncate-end">
+            {text}
+          </Text>
+        ))}
+      </Box>
+    )
+    // Not `maxRows`: Claude Code may draw a row of its own in the band.
+    const room = isTerminal ? e.props.scroll.bodyRows - warnings.length : 40
+    // Every row keeps the width of its button, so that the columns line up.
+    const stopColumns = sum.active > 0 ? t.stop.length + 4 : 0
+    const barColumns = isTerminal && e.props.bodyColumns < 100 ? 6 : BAR_COLUMNS
+    const bar = (runner: Runner) => (
+      <Box mono flexShrink={0}>
+        <Text color={COLOR[runner.status]}>{'█'.repeat(filled(runner, barColumns))}</Text>
+        <Text dimColor>{'░'.repeat(barColumns - filled(runner, barColumns))}</Text>
+      </Box>
+    )
+
+    if (isTree) {
+      const rows = branches(inOrder(list), await read($, files), shown.expanded)
+      const hasRoot = room >= 9
+      const paged = pageOf(
+        rows,
+        shown.treePage,
+        fitting(rows.length, room - (hasRoot ? 3 : 2), 10),
+      )
+      const titleColumns = Math.max(12, e.props.bodyColumns - stopColumns - MODEL_COLUMNS - effortColumns - 31)
+      return (
+        <Box flexDirection="column">
+          {head}
+          {hasRoot && (
+            <Box gap={1}>
+              <Text bold>{t.orchestrator}</Text>
+              {model !== undefined && <Text dimColor>{modelName(model)}</Text>}
+            </Box>
+          )}
+          {paged.items.map(branch => {
+            const { runner } = branch
+            const lines = (
+              <Box mono flexShrink={0}>
+                <Text dimColor>{branch.lines}</Text>
+              </Box>
+            )
+            if (branch.row === 'lately') {
+              return (
+                <Box>
+                  {lines}
+                  <Box gap={1}>
+                    {bar(runner)}
+                    <Text dimColor wrap="truncate-end">
+                      {t.lately[branch.lately.action]} {branch.lately.path}
+                    </Text>
+                  </Box>
+                </Box>
+              )
+            }
+            if (branch.row === 'empty') {
+              return (
+                <Box>
+                  {lines}
+                  <Text dimColor>{isActive(runner) ? t.noFiles : t.noFilesEnded}</Text>
+                </Box>
+              )
+            }
+            if (branch.row === 'file') {
+              const { file } = branch
+              return (
+                <Box justifyContent="space-between" gap={2}>
+                  <Box>
+                    {lines}
+                    {file.kind === 'read' ? (
+                      <Text dimColor wrap="truncate-end">
+                        {file.path}
+                      </Text>
+                    ) : (
+                      <Button
+                        key={`file-${runner.id}-${file.path}`}
+                        plain
+                        onPress={() => show($, { open: runner.id, file: file.path })}
+                      >
+                        <Text color={shared.has(file.path) ? 'warning' : undefined}>
+                          {cut(file.path, Math.max(12, e.props.bodyColumns - 28))}
+                        </Text>
+                      </Button>
+                    )}
+                  </Box>
+                  <Box flexShrink={0}>
+                    <Text dimColor={file.kind === 'read'}>{changeText(t, file)}</Text>
+                  </Box>
+                </Box>
+              )
+            }
+            return (
+              <Box justifyContent="space-between" gap={1}>
+                <Box>
+                  {lines}
+                  <Text color={COLOR[runner.status]}>{t.status[runner.status].slice(0, 1)} </Text>
+                  <Button
+                    key={`unfold-${runner.id}`}
+                    plain
+                    label={branch.isExpanded ? '▾' : '▸'}
+                    onPress={async () => {
+                      await update($, view, one => ({
+                        ...one,
+                        expanded: branch.isExpanded
+                          ? one.expanded.filter(id => id !== runner.id)
+                          : [...one.expanded, runner.id],
+                      }))
+                      await scan($, runner.id)
+                    }}
+                  />
+                  <Text> </Text>
+                  <Button key={`open-${runner.id}`} plain onPress={() => show($, { open: runner.id })}>
+                    <Text inverse={runner.id === shown.open}>
+                      {cut(`${runner.id} ${runner.title}`, titleColumns)}
+                    </Text>
+                  </Button>
+                </Box>
+                <Box gap={1} flexShrink={0}>
+                  {modelCell(runner)}
+                  {figures(t, runner, now)}
+                  <Box width={isTerminal ? stopColumns : undefined}>
+                    {runner.status === 'running' && (
+                      <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
+                    )}
+                  </Box>
+                </Box>
+              </Box>
+            )
+          })}
+          {pager(paged, 'treePage')}
+        </Box>
+      )
+    }
+
+    const paged = pageOf(inOrder(list), shown.page, fitting(list.length, room - 2, PAGE))
+    const titleColumns = Math.max(12, e.props.bodyColumns - stopColumns - barColumns - MODEL_COLUMNS - effortColumns - 29)
+    return (
+      <Box flexDirection="column">
+        {head}
+        <Box flexDirection="column" rowGap={isTerminal ? 0 : 1}>
+          {paged.items.map(runner => (
+            <Box justifyContent="space-between" gap={1}>
+              <Box gap={1}>
+                <Text color={COLOR[runner.status]}>{t.status[runner.status].slice(0, 1)}</Text>
+                <Button
+                  key={`open-${runner.id}`}
+                  plain
+                  onPress={() => show($, { open: runner.id })}
+                >
+                  <Text inverse={runner.id === shown.open}>{cut(`${runner.id} ${runner.title}`, titleColumns)}</Text>
+                </Button>
+              </Box>
+              <Box gap={1} flexShrink={0}>
+                {modelCell(runner)}
+                {bar(runner)}
+                {figures(t, runner, now)}
+                <Box width={isTerminal ? stopColumns : undefined}>
+                  {runner.status === 'running' && (
+                    <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
+                  )}
+                </Box>
+              </Box>
+            </Box>
+          ))}
+          {pager(paged, 'page')}
+        </Box>
+      </Box>
+    )
+  })
+
+  // Beside it, what the person opened: one runner, or the costs.
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const t = await texts($)
+    const list = await read($, runners)
+    const now = await read($, shownAt)
+    const shown = await read($, view)
+    const isTerminal = e.surface === 'terminal'
+    const closeButton = (
+      <Button key="close" hotkey="x" label={t.close} onPress={() => closePanel($)} />
+    )
     /**
      * The pressed button goes with the old view, and the keyboard with it: the pane
      * takes it back, on a button of the new view.
@@ -553,12 +915,12 @@ export const register: Register = (on, options) => {
     const go = async (change: Partial<View>, key: string) => {
       await update($, view, one => ({ ...one, ...change }))
       void $.ui
-        .open({ id: PANE, title: 'Runners', focus: true })
+        .open({ id: PANE, title: 'Runners', focus: true, rows: paneRows('file' in change ? change.file : shown.file) })
         .then(() => $.ui.focus({ requestId: PANE, key }))
         .catch(() => {})
     }
     /** Previous and next, for a list of more than one page. */
-    const pager = ({ page, pages }: { page: number; pages: number }, key: 'page' | 'filePage' | 'linePage' | 'treePage') =>
+    const pager = ({ page, pages }: { page: number; pages: number }, key: 'filePage' | 'linePage') =>
       pages > 1 && (
         <Box gap={2}>
           {page > 0 && (
@@ -572,7 +934,6 @@ export const register: Register = (on, options) => {
       )
 
     const shared = new Set(conflicts(current(list), await read($, files)).map(one => one.path))
-    const isTree = (await read($, layout)) === 'tree'
     const opened = list.find(one => one.id === shown.open)
     if (opened) {
       const touched = (await read($, files))[opened.id]
@@ -594,13 +955,9 @@ export const register: Register = (on, options) => {
                 key="back"
                 hotkey="b"
                 label={t.back}
-                onPress={() =>
-                  isTree
-                    ? go({ file: undefined, open: undefined }, `file-${opened.id}-${file.path}`)
-                    : go({ file: undefined }, `file-${file.path}`)
-                }
+                onPress={() => go({ file: undefined }, `file-${file.path}`)}
               />
-              <Box flexShrink={0}>{languageSwitch}</Box>
+              <Box flexShrink={0}>{closeButton}</Box>
             </Box>
             <Box justifyContent="space-between" gap={2}>
               <Text bold wrap="truncate-start">
@@ -640,29 +997,58 @@ export const register: Register = (on, options) => {
         )
       }
       const note = opened.status === 'failed' ? opened.note?.split('\n')[0] : undefined
-      const rows = isTerminal ? Math.max(4, e.props.scroll.bodyRows - (note ? 7 : 6)) : 20
-      const lines = pageOf(touched ? tree(touched) : [], shown.filePage, rows)
+      const known = facts(t, opened, now)
+      // Beside the conversation the pane may be too narrow for them on one line.
+      const isNarrow =
+        isTerminal && known.length + t.status[opened.status].length + 2 > e.props.bodyColumns
+      // What it changed comes first: a low pane shows few files at a time.
+      const all = touched
+        ? [...tree({ ...touched, reads: [] }), ...tree({ reads: touched.reads.filter(path => !touched.changes.some(one => one.path === path)), changes: [] })]
+        : []
+      // In a low pane the files matter more; `/runners status` shows the path too.
+      const isPathShown = opened.worktree !== undefined && (!isTerminal || e.props.scroll.bodyRows >= 9)
+      const taken = 3 + [note !== undefined, isNarrow, isPathShown].filter(Boolean).length
+      const room = isTerminal ? e.props.scroll.bodyRows - taken : 20
+      const lines = pageOf(all, shown.filePage, fitting(all.length, room, 40))
       return (
         <Box flexDirection="column">
-          <Box justifyContent="space-between" gap={2}>
-            <Button key="back" hotkey="b" label={t.back} onPress={() => go({ open: undefined, file: undefined }, `open-${opened.id}`)} />
-            <Box gap={1} flexShrink={0}>
-              {opened.status === 'running' && (
-                <Button key={`stop-${opened.id}`} label={t.stop} onPress={() => stop($, opened.id)} />
-              )}
-              {languageSwitch}
-            </Box>
-          </Box>
           <Box justifyContent="space-between" gap={2}>
             <Text bold wrap="truncate-end">
               {opened.id} {opened.title}
             </Text>
+            <Box gap={1} flexShrink={0}>
+              {opened.status === 'running' && (
+                <Button key={`stop-${opened.id}`} label={t.stop} onPress={() => stop($, opened.id)} />
+              )}
+              {closeButton}
+            </Box>
+          </Box>
+          <Box justifyContent="space-between" gap={2}>
+            <Text wrap="wrap">{known}</Text>
             <Box flexShrink={0}>
               <Text color={COLOR[opened.status]}>{t.status[opened.status]}</Text>
             </Box>
           </Box>
-          <Text wrap="truncate-end">{facts(t, opened, now)}</Text>
-          {opened.worktree && (
+          <Box gap={1}>
+            <Text>{t.progress}</Text>
+            <Box mono flexShrink={0}>
+              <Text color={COLOR[opened.status]}>{'█'.repeat(filled(opened, BAR_COLUMNS))}</Text>
+              <Text dimColor>{'░'.repeat(BAR_COLUMNS - filled(opened, BAR_COLUMNS))}</Text>
+            </Box>
+            {opened.progress && (
+              <Text>
+                {opened.progress.done}/{opened.progress.total}
+              </Text>
+            )}
+            <Text dimColor>·</Text>
+            <Text>{t.burn}</Text>
+            <Box mono flexShrink={0}>
+              <Text color={isActive(opened) ? BLUE : 'inactive'}>
+                {spark(opened.pace ?? [], PACE_COLUMNS).trimStart() || '–'}
+              </Text>
+            </Box>
+          </Box>
+          {isPathShown && opened.worktree && (
             <Text dimColor wrap="truncate-start">
               {opened.worktree.path}
             </Text>
@@ -709,19 +1095,6 @@ export const register: Register = (on, options) => {
       )
     }
 
-    /** Tokens, time and cost, each in a column of its own. */
-    const figures = (words: Texts, runner: Runner, at: number) => (
-      <Box mono>
-        <Text>
-          {[
-            (runner.tokens === undefined ? '' : tokens(words, runner.tokens)).padStart(6),
-            elapsed((runner.endedAt ?? at) - runner.startedAt).padStart(5),
-            (runner.usd === undefined ? '' : dollars(words, runner.usd)).padStart(6),
-          ].join(' ')}
-        </Text>
-      </Box>
-    )
-
     const sum = totals(list, now)
     const readings = await read($, samples)
     const { usd, limits } = await read($, spending)
@@ -741,238 +1114,44 @@ export const register: Register = (on, options) => {
     ].filter(Boolean)
     const limitLines = limits.map(({ kind, percentUsed, resetsAt }, i) => {
       const resetsIn = resetsAt === undefined ? undefined : Date.parse(resetsAt) - now
-      const left = isWorking ? timeLeft(readings, kind) : undefined
-      return {
-        text: t.limit(
+      return t.limit(
           t.shortLimits[kind] ?? kind,
           Math.round(percentUsed),
           resetsIn !== undefined && resetsIn > 0 ? span(resetsIn) : undefined,
           i === 0,
-        ),
-        warning:
-          left !== undefined && (resetsIn === undefined || left < resetsIn)
-            ? t.runsOut(t.limits[kind] ?? kind, span(left))
-            : undefined,
-      }
+        )
     })
-    // Without the blank line, a warning leaves the panel as short as it was.
-    const conflict = await conflictText($, t)
-    const hasWarning = conflict !== undefined || limitLines.some(one => one.warning !== undefined)
-    const paged = pageOf(inOrder(list), shown.page, PAGE)
-    const layoutSwitch = (
-      <Button
-        key="layout"
-        hotkey="v"
-        label={isTree ? t.list : t.tree}
-        onPress={() => arrange($, isTree ? 'list' : 'tree')}
-      />
-    )
-    const warnings = [conflict, ...limitLines.map(one => one.warning)].filter(Boolean)
-    if (isTree) {
-      const rows = isTerminal ? Math.max(5, e.props.scroll.bodyRows - 4 - warnings.length) : 40
-      const paged = pageOf(
-        branches(inOrder(list), await read($, files), shown.expanded),
-        shown.treePage,
-        rows,
-      )
-      const { model } = await read($, spending)
-      const columns = Math.max(14, e.props.bodyColumns - t.stop.length - 33)
-      return (
-        <Box flexDirection="column">
-          <Box justifyContent="space-between" gap={2}>
-            <Text bold wrap="truncate-end">
-              {t.counts(sum.active, sum.ended, sum.failed)}
-            </Text>
-            <Box gap={1} flexShrink={0}>
-              {sum.active > 0 && <Button key="stop-all" label={t.stopAll} onPress={() => stop($)} />}
-              {layoutSwitch}
-              {languageSwitch}
-            </Box>
-          </Box>
-          <Text wrap="truncate-end">
-            {totalsText(t, sum)}
-            {tokenPace !== undefined && ` · ${t.perMinute(tokens(t, Math.round(tokenPace)))}`}
-          </Text>
-          {warnings.map(text => (
-            <Text color="warning" wrap="truncate-end">
-              {text}
-            </Text>
-          ))}
-          <Box gap={1}>
-            <Text bold>{t.orchestrator}</Text>
-            {model !== undefined && <Text dimColor>{modelName(model)}</Text>}
-          </Box>
-          {paged.items.map(branch => {
-            const { runner } = branch
-            const lines = (
-              <Box mono flexShrink={0}>
-                <Text dimColor>{branch.lines}</Text>
-              </Box>
-            )
-            if (branch.row === 'lately') {
-              return (
-                <Box>
-                  {lines}
-                  <Text dimColor wrap="truncate-end">
-                    {t.lately[branch.lately.action]} {branch.lately.path}
-                  </Text>
-                </Box>
-              )
-            }
-            if (branch.row === 'empty') {
-              return (
-                <Box>
-                  {lines}
-                  <Text dimColor>{isActive(runner) ? t.noFiles : t.noFilesEnded}</Text>
-                </Box>
-              )
-            }
-            if (branch.row === 'file') {
-              const { file } = branch
-              return (
-                <Box justifyContent="space-between" gap={2}>
-                  <Box>
-                    {lines}
-                    {file.kind === 'read' ? (
-                      <Text dimColor wrap="truncate-end">
-                        {file.path}
-                      </Text>
-                    ) : (
-                      <Button
-                        key={`file-${runner.id}-${file.path}`}
-                        plain
-                        onPress={async () => {
-                          await go({ open: runner.id, file: file.path, linePage: 0 }, 'back')
-                          await readShown($, runner.id)
-                        }}
-                      >
-                        <Text color={shared.has(file.path) ? 'warning' : undefined}>
-                          {cut(file.path, Math.max(12, e.props.bodyColumns - 28))}
-                        </Text>
-                      </Button>
-                    )}
-                  </Box>
-                  <Box flexShrink={0}>
-                    <Text dimColor={file.kind === 'read'}>{changeText(t, file)}</Text>
-                  </Box>
-                </Box>
-              )
-            }
-            return (
-              <Box justifyContent="space-between" gap={1}>
-                <Box>
-                  {lines}
-                  <Text color={COLOR[runner.status]}>{t.status[runner.status].slice(0, 1)} </Text>
-                  <Button
-                    key={`open-${runner.id}`}
-                    plain
-                    label={`${branch.isExpanded ? '▾' : '▸'} ${cut(`${runner.id} ${runner.title}`, columns)}`}
-                    onPress={async () => {
-                      await update($, view, one => ({
-                        ...one,
-                        expanded: branch.isExpanded
-                          ? one.expanded.filter(id => id !== runner.id)
-                          : [...one.expanded, runner.id],
-                      }))
-                      await scan($, runner.id)
-                    }}
-                  />
-                </Box>
-                <Box gap={1} flexShrink={0}>
-                  {figures(t, runner, now)}
-                  <Box width={isTerminal ? t.stop.length + 4 : undefined}>
-                    {runner.status === 'running' && (
-                      <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
-                    )}
-                  </Box>
-                </Box>
-              </Box>
-            )
-          })}
-          {pager(paged, 'treePage')}
-        </Box>
-      )
-    }
-
-    // Every row keeps the width of its button, so that the columns line up.
-    const stopColumns = t.stop.length + 4
-    const titleColumns = Math.max(12, e.props.bodyColumns - stopColumns - PACE_COLUMNS - 32)
-
     return (
-      <Box flexDirection="column" rowGap={hasWarning ? 0 : 1}>
-        <Box flexDirection="column">
-          <Box justifyContent="space-between" gap={2}>
-            <Text bold wrap="truncate-end">
-              {t.counts(sum.active, sum.ended, sum.failed)}
-            </Text>
-            <Box gap={1} flexShrink={0}>
-              {sum.active > 0 && <Button key="stop-all" label={t.stopAll} onPress={() => stop($)} />}
-              {layoutSwitch}
-              {languageSwitch}
-            </Box>
+      <Box flexDirection="column">
+        <Box justifyContent="space-between" gap={2}>
+          <Text bold>{t.costs}</Text>
+          <Box flexShrink={0}>{closeButton}</Box>
+        </Box>
+        {money.length > 0 && <Text wrap="wrap">{money.join(' · ')}</Text>}
+        {limitLines.length === 0 && (
+          <Text dimColor wrap="wrap">
+            {t.noLimits}
+          </Text>
+        )}
+        {limitLines.map(line => (
+          <Text wrap="truncate-end">{line}</Text>
+        ))}
+        {(isWorking ? limitWarnings(t, limits, readings, now) : []).map(text => (
+          <Text color="warning" wrap="wrap">
+            {text}
+          </Text>
+        ))}
+        <Box gap={1}>
+          <Box flexShrink={0}>
+            <Text>{t.burn}</Text>
           </Box>
-          <Text wrap="wrap">
-            {totalsText(t, sum)}
+          <Box mono flexShrink={0}>
+            <Text color={BLUE}>{chart(readings, now, isTerminal && e.props.bodyColumns < 70 ? 15 : 30, 1)[0]}</Text>
+          </Box>
+          <Text dimColor wrap="truncate-end">
+            {burnNote}
             {tokenPace !== undefined && ` · ${t.perMinute(tokens(t, Math.round(tokenPace)))}`}
           </Text>
-          {money.length > 0 && <Text wrap="wrap">{money.join(' · ')}</Text>}
-          <Text dimColor={limits.length === 0} wrap="wrap">
-            {limits.length === 0 ? t.noLimits : limitLines.map(one => one.text).join(' · ')}
-          </Text>
-          {limitLines.map(
-            one =>
-              one.warning !== undefined && (
-                <Text color="warning" wrap="wrap">
-                  {one.warning}
-                </Text>
-              ),
-          )}
-          <Box gap={1}>
-            <Text>{t.burn}</Text>
-            <Box mono flexShrink={0}>
-              <Text color={BLUE}>{chart(readings, now, 30, 1)[0]}</Text>
-            </Box>
-            <Text dimColor wrap="truncate-end">
-              {burnNote}
-            </Text>
-          </Box>
-          {conflict !== undefined && (
-            <Text color="warning" wrap="truncate-end">
-              {conflict}
-            </Text>
-          )}
-        </Box>
-        <Box flexDirection="column" rowGap={isTerminal ? 0 : 1}>
-          {paged.items.map(runner => (
-            <Box justifyContent="space-between" gap={1}>
-              <Box gap={1}>
-                <Text color={COLOR[runner.status]}>{t.status[runner.status].slice(0, 1)}</Text>
-                <Button
-                  key={`open-${runner.id}`}
-                  plain
-                  label={cut(`${runner.id} ${runner.title}`, titleColumns)}
-                  onPress={async () => {
-                    await go({ open: runner.id, filePage: 0 }, 'back')
-                    await scan($, runner.id)
-                  }}
-                />
-              </Box>
-              <Box gap={1} flexShrink={0}>
-                <Box mono gap={1}>
-                  <Text color={isActive(runner) ? BLUE : 'inactive'}>
-                    {spark(runner.pace ?? [], PACE_COLUMNS)}
-                  </Text>
-                  {figures(t, runner, now)}
-                </Box>
-                <Box width={isTerminal ? stopColumns : undefined}>
-                  {runner.status === 'running' && (
-                    <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
-                  )}
-                </Box>
-              </Box>
-            </Box>
-          ))}
-          {pager(paged, 'page')}
         </Box>
       </Box>
     )

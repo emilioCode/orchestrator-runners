@@ -46,7 +46,7 @@ const answerGit = (world: World, argv: readonly string[], cwd = '') => {
 
 /** Stands for the engine beneath the mod, and records what the mod asked of it. */
 const engine = (on: On, world: World = {}) => {
-  const seen = { spawned: [] as { prompt: string; cwd?: string }[], stopped: [] as string[], released: [] as string[], isolated: [] as string[], runners: [] as Runner[], version: 0, splits: 0, agents: [] as AgentInfo[], stored: [] as unknown[] }
+  const seen = { spawned: [] as { prompt: string; cwd?: string }[], stopped: [] as string[], released: [] as string[], isolated: [] as string[], runners: [] as Runner[], version: 0, splits: 0, agents: [] as AgentInfo[], stored: [] as unknown[], opened: [] as string[] }
   const clock = mock.clock(on, { now: 1000 })
   const usage = {
     startedAt: 0,
@@ -74,7 +74,11 @@ const engine = (on: On, world: World = {}) => {
   on('session.cwd', () => ({ value: '/repo' }))
   on('agent.limits', () => ({ value: { concurrent: 64, depth: 5, isBackgroundEnabled: true } }))
   on('agent.list', () => ({ value: seen.agents }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.open', (_, e) => {
+    seen.opened.push(e.id)
+    return { value: { isPlaced: true } }
+  })
+  on('ui.close', () => ({ value: undefined }))
   on('process.run', (_, e) => ({
     value: {
       exitCode: world.isGit === false ? 128 : 0,
@@ -243,6 +247,7 @@ const agent = (id: number, tokenCount: number, usd: number): AgentInfo => ({
   startTime: 0,
   cwd: '/',
   model: 'claude-opus-5-6',
+  lastRequest: { at: 0, model: 'claude-opus-5-6', effort: 'medium' as const },
   tokenCount,
   tokenSamples: [],
   cost: { usd },
@@ -263,6 +268,22 @@ const PANE = {
   },
 } as const
 
+/** The main panel, above the prompt. */
+const BAND = {
+  plugin: 'orchestrator-runners',
+  component: 'AbovePrompt',
+  requestId: 'band',
+  props: {
+    hasSurvey: false,
+    isCollapsed: false,
+    isWorking: false,
+    maxRows: 20,
+    bodyColumns: 70,
+    scroll: { offset: 0, bodyRows: 20 },
+    view: {},
+  },
+} as const
+
 for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
   test(`the panel shows each runner live, and stops one, on ${surface}`, async ($, on) => {
     const seen = engine(on)
@@ -270,7 +291,7 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     seen.agents = [agent(1, 40_200, 0.36), agent(2, 900, 0.004)]
     await $.command.run(run('status'))
 
-    const ui = await $.ui.mount({ ...PANE, surface })
+    const ui = await $.ui.mount({ ...BAND, surface })
     expect(await ui.find({ type: 'Text', text: /^ 40.2k  0:00 ~\$0.36$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^   900  0:00 <\$0.01$/ })).toBeDefined()
     await ui.press({ key: 'stop-2' })
@@ -292,16 +313,29 @@ test('the switch in the panel changes the language, and it is remembered', async
   const seen = engine(on)
   await launched($, seen, '2 tidy the code')
   seen.agents = [agent(1, 40_200, 0.36)]
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /2 active · 0 ended/ })).toBeDefined()
   await ui.press({ key: 'language' })
   expect(await ui.find({ type: 'Text', text: /2 activos · 0 terminados/ })).toBeDefined()
   expect(seen.stored).toEqual(['es'])
 
   const { text } = await $.command.run(run('status'))
-  expect(text).toContain('● trabajando · opus-5-6 · 40,2k tokens · 0:00 · ~$0,36')
+  expect(text).toContain('● trabajando · opus-5-6 · effort medium · 40,2k tokens · 0:00 · ~$0,36')
   expect((await $.command.run(run('lang en'))).text).toContain('English')
   expect(await ui.find({ type: 'Text', text: /2 active · 0 ended/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('keeps the language and the layout after /clear', async ($, on) => {
+  mock.store(on, { language: 'es', layout: 'tree' })
+  on('classic.SessionStart', () => ({}))
+  on('session.usage', () => ({ value: { startedAt: 0, context: {} as SessionUsage['context'], rateLimits: [], cost: { usd: 0 } } }))
+  on('session.model', () => ({ value: 'claude-haiku-5-5' }))
+  on('agent.list', () => ({ value: [] }))
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /No runners yet/ })).toBeDefined()
+  await $.classic.SessionStart({ source: 'clear' })
+  expect(await ui.find({ type: 'Text', text: /Todavía no hay runners/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -313,29 +347,27 @@ test('starts in the language of the last session', async ($, on) => {
   expect((await $.command.run(run(''))).text).toContain('divide la tarea')
 })
 
-test('the band sums the last launch, and hides once it ended', async ($, on) => {
+test('the main panel shows before any runner, and stays once they end', async ($, on) => {
   const seen = engine(on)
-  await launched($, seen, '2 tidy the code')
-  seen.agents = [agent(1, 40_000, 0.3), agent(2, 2_000, 0.1)]
+  seen.usage.rateLimits = [
+    { kind: 'five_hour', percentUsed: 31 },
+    { kind: 'seven_day', percentUsed: 5 },
+  ]
+  seen.usage.cost = { usd: 0.5 }
   await $.command.run(run('status'))
-  const band = {
-    plugin: 'orchestrator-runners',
-    component: 'AbovePrompt',
-    requestId: 'band',
-    surface: 'terminal',
-    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 100, scroll: { offset: 0, bodyRows: 10 }, view: {} },
-  } as const
-  let ui = await $.ui.mount(band)
-  expect(await ui.find({ type: 'Text', text: /2 active · 0 ended/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /42.0k tokens · 0:00 · ~\$0.40/ })).toBeDefined()
-  expect(await ui.find({ key: 'hide' })).toBe(undefined)
-
-  // The runners here are the test's own state, whose writes draw nothing again.
+  let ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /No runners yet/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Session cost ~\$0.50 · Limits: session 31% · 7 d 5%/ })).toBeDefined()
   await ui.unmount()
+
+  await launched($, seen, '2 tidy the code')
+  expect(seen.opened).toEqual([])
   await $.command.run(run('stop'))
-  ui = await $.ui.mount(band)
-  await ui.press({ key: 'hide' })
-  expect(await ui.find({ key: 'panel' })).toBe(undefined)
+  ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /0 active · 2 ended/ })).toBeDefined()
+  expect(await ui.find({ key: 'open-1' })).toBeDefined()
+  await ui.press({ key: 'costs' })
+  expect(seen.opened).toEqual(['orchestrator-runners'])
   await ui.unmount()
 })
 
@@ -413,9 +445,15 @@ test('a runner opens to the files it read and changed, and back', async ($, on) 
     await $.tool.call({ tool: 'Read', file_path, agentId: 'agent-1' })
   }
 
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await band.press({ key: 'open-1' })
+  // The list names each runner's model and effort, short.
+  expect(await band.find({ type: 'Text', text: /^opus\s+med\s*$/ })).toBeDefined()
+  // The list stays, and the runner shows beside it.
+  expect(await band.find({ key: 'open-2' })).toBeDefined()
+  await band.unmount()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 'open-1' })
-  for (const text of [/opus-5-6 · 40.2k tokens/, /^src\/$/, /^a.ts$/, /^edited \+3 −1$/, /^new.ts$/, /^new \+12 −0$/, /^README.md$/, /^read$/]) {
+  for (const text of [/opus-5-6 · effort medium · 40.2k tokens/, /^src\/$/, /^a.ts$/, /^edited \+3 −1$/, /^new.ts$/, /^new \+12 −0$/, /^README.md$/, /^read$/]) {
     expect(await ui.find({ type: 'Text', text })).toBeDefined()
   }
   expect(await ui.find({ type: 'Text', text: /x.ts/ })).toBe(undefined)
@@ -427,8 +465,25 @@ test('a runner opens to the files it read and changed, and back', async ($, on) 
   await ui.press({ key: 'file-src/a.ts' })
   expect(await ui.find({ type: 'Text', text: /No lines to show/ })).toBeDefined()
   await ui.press({ key: 'back' })
-  await ui.press({ key: 'back' })
-  expect(await ui.find({ key: 'open-2' })).toBeDefined()
+  await ui.press({ key: 'close' })
+  expect(await ui.find({ type: 'Text', text: /^Costs$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a runner reports its steps, and the bars show them', async ($, on) => {
+  const seen = engine(on)
+  await launched($, seen, '2 tidy the code')
+  expect(seen.spawned[0]!.prompt).toContain('mcp__orchestrator-runners__progress')
+  const report = { tool: 'mcp__orchestrator-runners__progress', done: 2, total: 4 }
+  await $.tool.call({ ...report, agentId: 'agent-1' } as never)
+  await $.tool.call({ ...report, done: 1 } as never)
+  expect(seen.runners.map(one => one.progress)).toEqual([{ done: 2, total: 4 }, undefined])
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: /^███$/ })).toBeDefined()
+  await band.press({ key: 'open-1' })
+  await band.unmount()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^2\/4$/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -443,7 +498,7 @@ test('warns when two runners change the same file', async ($, on) => {
   expect((await $.command.run(run('status'))).text).toContain(
     'Runners 1, 2 changed the same file: src/a.ts',
   )
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /same file: src\/a.ts/ })).toBeDefined()
   await ui.unmount()
 })
@@ -451,24 +506,26 @@ test('warns when two runners change the same file', async ($, on) => {
 test('shows five runners a page, and a new launch returns to the first', async ($, on) => {
   const seen = engine(on, { parts: 5 })
   await launched($, seen, '5 tidy the code')
-  let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  let ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await ui.find({ key: 'next' })).toBe(undefined)
   await ui.unmount()
 
   await launched($, seen, '5 more')
-  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await ui.find({ key: 'open-5' })).toBeDefined()
   expect(await ui.find({ key: 'open-6' })).toBe(undefined)
-  expect(await ui.find({ key: 'previous' })).toBe(undefined)
+  await ui.press({ key: 'previous' })
+  expect(await ui.find({ key: 'open-5' })).toBeDefined()
   await ui.press({ key: 'next' })
   expect(await ui.find({ key: 'open-6' })).toBeDefined()
   expect(await ui.find({ key: 'open-5' })).toBe(undefined)
-  expect(await ui.find({ key: 'next' })).toBe(undefined)
+  await ui.press({ key: 'next' })
+  expect(await ui.find({ key: 'open-6' })).toBeDefined()
   await ui.unmount()
 
   await $.command.run(run('stop'))
   await launched($, seen, '5 again')
-  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /^1 of 3$/ })).toBeDefined()
   await ui.unmount()
 })
@@ -484,20 +541,21 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) test
     await $.tool.call({ tool: 'Edit', file_path, old_string: 'old', new_string: 'new', agentId: 'agent-1' })
   }
 
-  const ui = await $.ui.mount({ ...PANE, surface })
+  const ui = await $.ui.mount({ ...BAND, surface })
   await ui.press({ key: 'layout' })
   expect(seen.stored).toEqual(['tree'])
   for (const text of [/^Orchestrator$/, /^haiku-5-5$/, /^last wrote src\/a.ts$/]) {
     expect(await ui.find({ type: 'Text', text })).toBeDefined()
   }
-  await ui.press({ key: 'open-1' })
+  await ui.press({ key: 'unfold-1' })
   expect(await ui.find({ type: 'Text', text: /^last wrote/ })).toBe(undefined)
   expect(await ui.find({ type: 'Text', text: /^edited \+3 −1$/ })).toBeDefined()
   await ui.press({ key: 'file-1-src/a.ts' })
-  expect(await ui.find({ type: 'Text', text: /^   1 − old$/ })).toBeDefined()
-  await ui.press({ key: 'back' })
+  const pane = await $.ui.mount({ ...PANE, surface })
+  expect(await pane.find({ type: 'Text', text: /^   1 − old$/ })).toBeDefined()
+  await pane.unmount()
   expect(await ui.find({ type: 'Text', text: /^Orchestrator$/ })).toBeDefined()
-  await ui.press({ key: 'open-1' })
+  await ui.press({ key: 'unfold-1' })
   expect(await ui.find({ key: 'file-1-src/a.ts' })).toBe(undefined)
   await ui.press({ key: 'layout' })
   expect(await ui.find({ type: 'Text', text: /^Orchestrator$/ })).toBe(undefined)
