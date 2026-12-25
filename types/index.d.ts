@@ -22,10 +22,26 @@ export type Runner = {
   note?: string
 }
 
+/** What had been spent at a time: the runners' tokens and cost, and each limit's percentage. */
+export type Sample = {
+  at: number
+  tokens: number
+  usd: number
+  limits: Record<string, number>
+}
+
+/** The session's figures as last read; the engine's estimate, not a bill. */
+export type Spending = {
+  usd?: number
+  limits: { kind: string; percentUsed: number; resetsAt?: string }[]
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'orchestrator-runners': {
       runners: Shaped<Runner[]>
+      samples: Shaped<Sample[]>
+      spending: Shaped<Spending>
       /** The time the drawings show, moved on by the clock while a runner works. */
       now: number
       /** The last launch whose band the person hid. */

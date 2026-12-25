@@ -1,8 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Language, Runner } from '../types'
-import { facts, isActive, statusText, totals, totalsText } from './format'
+import type { Language, Runner, Spending } from '../types'
+import { addSample, byModel, chart, perMinute, timeLeft } from './burn'
+import { dollars, facts, isActive, modelName, span, statusText, tokens, totals, totalsText } from './format'
 import { parse } from './parse'
 import { SPLIT_SCHEMA, readParts, runnerPrompt, splitPrompt } from './split'
 import type { Part } from './split'
@@ -12,6 +13,13 @@ import { textFor } from './text'
 // Change the tag when a Runner's fields change: it declines older stored values.
 const runners = atom({ plugin: 'orchestrator-runners', key: 'runners' } as const, [], {
   shape: 'runners-2',
+})
+const samples = atom({ plugin: 'orchestrator-runners', key: 'samples' } as const, [], {
+  shape: 'samples-1',
+})
+const noSpending: Spending = { limits: [] }
+const spending = atom({ plugin: 'orchestrator-runners', key: 'spending' } as const, noSpending, {
+  shape: 'spending-1',
 })
 const shownAt = atom({ plugin: 'orchestrator-runners', key: 'now' } as const, 0)
 const hiddenBatch = atom({ plugin: 'orchestrator-runners', key: 'hiddenBatch' } as const, 0)
@@ -35,14 +43,17 @@ const COLOR = {
 } as const
 
 const PANE = 'orchestrator-runners'
-const openPanel = ($: EngineInterface) => $.ui.open({ id: PANE, title: 'Runners' })
+const openPanel = async ($: EngineInterface) => {
+  await refresh($)
+  return $.ui.open({ id: PANE, title: 'Runners' })
+}
 
 const patch = ($: EngineInterface, id: number, change: Partial<Runner>) =>
   update($, runners, list =>
     list.map(one => (one.id === id ? { ...one, ...change } : one)),
   )
 
-/** Copies each agent's model, tokens and cost onto its runner, and moves the shown time on. */
+/** Reads what every runner and the session have used, and moves the shown time on. */
 const refresh = async ($: EngineInterface) => {
   const agents = new Map((await $.agent.list()).map(one => [one.id, one]))
   const now = await $.clock.now()
@@ -56,6 +67,20 @@ const refresh = async ($: EngineInterface) => {
         tokens: Math.max(agent.tokenCount, one.tokens ?? 0),
         usd: agent.cost?.usd ?? one.usd,
       }
+    }),
+  )
+  const { cost, rateLimits } = await $.session.usage()
+  await update($, spending, () => ({
+    usd: cost?.usd,
+    limits: rateLimits.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt })),
+  }))
+  const sum = totals(await read($, runners), now)
+  await update($, samples, list =>
+    addSample(list, {
+      at: now,
+      tokens: sum.tokens,
+      usd: sum.usd,
+      limits: Object.fromEntries(rateLimits.map(one => [one.kind, one.percentUsed])),
     }),
   )
   await update($, shownAt, () => now)
@@ -343,6 +368,14 @@ export const register: Register = (on, options) => {
 
     const sum = totals(list, now)
     const most = Math.max(1, ...list.map(one => one.tokens ?? 0))
+    const readings = await read($, samples)
+    const { usd, limits } = await read($, spending)
+    const isWorking = sum.active > 0
+    const tokenPace = isWorking ? perMinute(readings, 'tokens', now) : undefined
+    const usdPace = isWorking ? perMinute(readings, 'usd', now) : undefined
+    const columns = Math.max(10, Math.min(60, e.props.bodyColumns))
+    const limitName = (kind: string) => t.limits[kind] ?? kind
+    const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
     return (
       <Box flexDirection="column" rowGap={1}>
         <Box flexDirection="column">
@@ -379,6 +412,64 @@ export const register: Register = (on, options) => {
             )}
           </Box>
         ))}
+        <Box flexDirection="column">
+          <Box justifyContent="space-between" gap={2}>
+            <Text bold>{t.burn}</Text>
+            {tokenPace !== undefined && <Text>{t.perMinute(tokens(t, Math.round(tokenPace)))}</Text>}
+          </Box>
+          <Box flexDirection="column" mono width={columns}>
+            {chart(readings, now, columns, 3).map(line => (
+              <Text color="claude" wrap="clip">
+                {line}
+              </Text>
+            ))}
+            <Box justifyContent="space-between">
+              <Text dimColor>{t.chartEnds[0]}</Text>
+              <Text dimColor>{t.chartEnds[1]}</Text>
+            </Box>
+          </Box>
+          {byModel(list).map(one => (
+            <Progress
+              label={modelName(one.model)}
+              value={one.tokens / sum.tokens}
+              valueText={`${tokens(t, one.tokens)} · ${Math.round((one.tokens / sum.tokens) * 100)}%`}
+            />
+          ))}
+        </Box>
+        <Box flexDirection="column">
+          <Box justifyContent="space-between" gap={2}>
+            <Text bold>{t.spending}</Text>
+            <Text dimColor>{t.estimate}</Text>
+          </Box>
+          {usd !== undefined && (
+            <Box flexDirection="column">
+              <Text bold>{dollars(t, usd)}</Text>
+              <Text>{t.costParts(dollars(t, sum.usd), dollars(t, Math.max(0, usd - sum.usd)))}</Text>
+            </Box>
+          )}
+          {usdPace !== undefined && <Text dimColor>{t.perHour(dollars(t, usdPace * 60))}</Text>}
+          {limits.length === 0 && <Text dimColor>{t.noLimits}</Text>}
+          {limits.map(limit => {
+            const resetsIn = limit.resetsAt === undefined ? undefined : Date.parse(limit.resetsAt) - now
+            const left = isWorking ? timeLeft(readings, limit.kind) : undefined
+            const isShort = left !== undefined && (resetsIn === undefined || left < resetsIn)
+            return (
+              <Box flexDirection="column">
+                <Progress
+                  label={capital(limitName(limit.kind))}
+                  value={Math.min(1, limit.percentUsed / 100)}
+                  valueText={`${Math.round(limit.percentUsed)}%`}
+                />
+                {resetsIn !== undefined && resetsIn > 0 && <Text dimColor>{t.resets(span(resetsIn))}</Text>}
+                {isShort && (
+                  <Text color="warning" wrap="wrap">
+                    {t.runsOut(limitName(limit.kind), span(left))}
+                  </Text>
+                )}
+              </Box>
+            )
+          })}
+        </Box>
       </Box>
     )
   })

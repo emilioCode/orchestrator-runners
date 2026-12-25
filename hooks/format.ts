@@ -61,3 +61,12 @@ export const statusText = (t: Text, runners: readonly Runner[], now: number): st
     })
     .join('\n')
 }
+
+/** `2 h 10 min`, `3 d 4 h`: the two largest units, never less than a minute. */
+export const span = (ms: number): string => {
+  const minutes = Math.max(1, Math.round(ms / 60_000))
+  if (minutes < 60) return `${minutes} min`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} h ${minutes % 60} min`
+  return `${Math.floor(hours / 24)} d ${hours % 24} h`
+}
