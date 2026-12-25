@@ -10,11 +10,14 @@ Mod para Claude Code que lanzará varios subagentes ("runners") en paralelo desd
 | --- | --- |
 | `/runners 3 <tarea>` | Divide la tarea en hasta 3 partes y lanza un runner por parte |
 | `/runners status` | Muestra estado, modelo, tokens, tiempo y costo estimado |
+| `/runners panel` | Abre el panel en vivo |
 | `/runners stop [id]` | Detiene un runner, o todos |
 
+- Mientras hay runners, una banda sobre el prompt resume activos, tokens, tiempo y costo. El panel muestra cada runner y permite detenerlo; se abre solo cuando cabe al lado de la conversación.
 - Cada runner trabaja en su propio worktree de git, a partir de tu **último commit**: los cambios sin commit no se incluyen.
 - El mod no hace commit ni une nada a tu rama. Si un runner deja cambios, su worktree se conserva y `status` muestra la ruta; si no, se elimina.
 - Los worktrees se crean en `.claude/worktrees/`. Agrega esa ruta a tu `.gitignore`.
+- Los textos salen en inglés por defecto. Cambia a español con el interruptor `EN | ES` del panel o con `/runners lang es`; la elección se recuerda.
 - El máximo es de 10 runners a la vez. Se cambia con la opción `maxRunners` (de 1 a 32).
 - Los runners heredan los permisos de tu sesión y consumen tokens de tu cuenta. Dividir la tarea usa una llamada adicional a Sonnet.
 
