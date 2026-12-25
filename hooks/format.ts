@@ -30,11 +30,12 @@ export const facts = (t: Text, runner: Runner, now: number): string =>
     .filter(Boolean)
     .join(' · ')
 
-export type Totals = { active: number; ended: number; tokens: number; usd: number; ms: number }
+export type Totals = { active: number; ended: number; failed: number; tokens: number; usd: number; ms: number }
 
 export const totals = (runners: readonly Runner[], now: number): Totals => ({
   active: runners.filter(isActive).length,
-  ended: runners.filter(one => !isActive(one)).length,
+  ended: runners.filter(one => !isActive(one) && one.status !== 'failed').length,
+  failed: runners.filter(one => one.status === 'failed').length,
   tokens: runners.reduce((sum, one) => sum + (one.tokens ?? 0), 0),
   usd: runners.reduce((sum, one) => sum + (one.usd ?? 0), 0),
   ms:
@@ -43,6 +44,36 @@ export const totals = (runners: readonly Runner[], now: number): Totals => ({
       : Math.max(...runners.map(one => one.endedAt ?? now)) -
         Math.min(...runners.map(one => one.startedAt)),
 })
+
+/** The latest launch, and earlier runners that still work. */
+export const current = (runners: readonly Runner[]): Runner[] => {
+  const batch = runners.at(-1)?.batch
+  return runners.filter(one => one.batch === batch || isActive(one))
+}
+
+/** What needs a look first: the latest launch's failures, those at work, then the last to end. */
+export const inOrder = (runners: readonly Runner[]): Runner[] => {
+  const batch = runners.at(-1)?.batch
+  const rank = (one: Runner) =>
+    one.status === 'failed' && one.batch === batch ? 0 : isActive(one) ? 1 : 2
+  return [...runners].sort(
+    (a, b) =>
+      rank(a) - rank(b) || (rank(a) === 2 ? (b.endedAt ?? 0) - (a.endedAt ?? 0) : 0) || a.id - b.id,
+  )
+}
+
+export type Page<Item> = { items: Item[]; page: number; pages: number }
+
+/** One page of a list; a page past the end is the last one. */
+export const pageOf = <Item>(list: readonly Item[], page: number, size: number): Page<Item> => {
+  const pages = Math.max(1, Math.ceil(list.length / size))
+  const shown = Math.min(Math.max(0, page), pages - 1)
+  return { items: list.slice(shown * size, (shown + 1) * size), page: shown, pages }
+}
+
+/** Cuts a text to its columns, the last one an ellipsis. */
+export const cut = (text: string, columns: number): string =>
+  text.length <= columns ? text : `${text.slice(0, Math.max(0, columns - 1)).trimEnd()}…`
 
 export const totalsText = (t: Text, sum: Totals): string =>
   `${tokens(t, sum.tokens)} tokens · ${elapsed(sum.ms)} · ${dollars(t, sum.usd)}`

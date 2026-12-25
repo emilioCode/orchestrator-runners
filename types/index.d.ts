@@ -14,13 +14,31 @@ export type Runner = {
   /** As last read from the engine, which forgets an agent some time after it ends. */
   tokens?: number
   usd?: number
+  /** Tokens spent between its latest readings, about five seconds apart. */
+  pace?: number[]
   startedAt: number
   endedAt?: number
+  /** The commit its copy started from. */
+  base?: string
   /** The runner's own git worktree; absent once it was removed. */
   worktree?: { name: string; path: string; vcs: string; branch?: string }
   /** The runner's final answer, or why it failed. */
   note?: string
 }
+
+/** A file changed since the runner's first commit; no line counts for a binary one. */
+export type Change = {
+  path: string
+  kind: 'edited' | 'new' | 'deleted'
+  added?: number
+  removed?: number
+}
+
+/** The files a runner touched, their paths within its worktree. */
+export type Touched = { reads: string[]; changes: Change[] }
+
+/** What the panel shows: a page of the list, or one runner's files. */
+export type View = { page: number; open?: number; filePage: number }
 
 /** What had been spent at a time: the runners' tokens and cost, and each limit's percentage. */
 export type Sample = {
@@ -40,6 +58,9 @@ declare module 'claude-code' {
   interface PluginState {
     'orchestrator-runners': {
       runners: Shaped<Runner[]>
+      /** By runner id. */
+      files: Shaped<Record<string, Touched>>
+      view: Shaped<View>
       samples: Shaped<Sample[]>
       spending: Shaped<Spending>
       /** The time the drawings show, moved on by the clock while a runner works. */

@@ -24,7 +24,17 @@ const en = {
     id: 'That is not a runner number.',
     language: 'The languages are en and es.',
   },
-  counts: (active: number, ended: number) => `${active} active · ${ended} ended`,
+  counts: (active: number, ended: number, failed: number) =>
+    `${active} active · ${ended} ended${failed === 0 ? '' : ` · ${failed} failed`}`,
+  previous: 'Previous',
+  next: 'Next',
+  back: 'Back',
+  page: (page: number, pages: number) => `${page} of ${pages}`,
+  file: { edited: 'edited', new: 'new', deleted: 'deleted', read: 'read' },
+  noFiles: 'It has not touched any files yet.',
+  noFilesEnded: 'It touched no files.',
+  conflict: (path: string, ids: number[], more: number) =>
+    `Runners ${ids.join(', ')} changed the same file: ${path}${more === 0 ? '' : ` (and ${more} more)`}`,
   none: 'No runners yet. Try /runners 3 <task>.',
   stop: 'Stop',
   stopAll: 'Stop all',
@@ -36,8 +46,9 @@ const en = {
   perHour: (usd: string) => `runners ${usd}/h`,
   shortLimits: { five_hour: 'Session limit', seven_day: 'Week', spend_limit: 'Spend' } as Record<string, string>,
   limits: { five_hour: 'session limit', seven_day: 'weekly limit', spend_limit: 'Spend limit' } as Record<string, string>,
-  limit: (name: string, percent: number, resets?: string) =>
-    `${name}: ${percent}%${resets === undefined ? '' : ` (resets in ${resets})`}`,
+  // Said in full once, so that the limits fit on one line.
+  limit: (name: string, percent: number, resets?: string, isFirst = true) =>
+    `${name}: ${percent}%${resets === undefined ? '' : ` (${isFirst ? 'resets in' : 'in'} ${resets})`}`,
   noLimits: 'Claude Code has reported no limits in this session.',
   runsOut: (limit: string, time: string) => `At this pace the ${limit} runs out in about ${time}`,
   language: 'Runners now speak English.',
@@ -87,8 +98,17 @@ const es: Text = {
     id: 'Ese no es un número de runner.',
     language: 'Los idiomas son en y es.',
   },
-  counts: (active, ended) =>
-    `${active} ${active === 1 ? 'activo' : 'activos'} · ${ended} ${ended === 1 ? 'terminado' : 'terminados'}`,
+  counts: (active, ended, failed) =>
+    `${active} ${active === 1 ? 'activo' : 'activos'} · ${ended} ${ended === 1 ? 'terminado' : 'terminados'}${failed === 0 ? '' : ` · ${failed} ${failed === 1 ? 'falló' : 'fallaron'}`}`,
+  previous: 'Anterior',
+  next: 'Siguiente',
+  back: 'Volver',
+  page: (page, pages) => `${page} de ${pages}`,
+  file: { edited: 'editado', new: 'nuevo', deleted: 'borrado', read: 'leído' },
+  noFiles: 'Todavía no ha tocado archivos.',
+  noFilesEnded: 'No tocó archivos.',
+  conflict: (path, ids, more) =>
+    `Los runners ${ids.join(', ')} cambiaron el mismo archivo: ${path}${more === 0 ? '' : ` (y ${more} más)`}`,
   none: 'Todavía no hay runners. Prueba /runners 3 <tarea>.',
   stop: 'Detener',
   stopAll: 'Detener todos',
@@ -100,8 +120,8 @@ const es: Text = {
   perHour: usd => `runners ${usd}/h`,
   shortLimits: { five_hour: 'Límite de sesión', seven_day: 'Semana', spend_limit: 'Gasto' },
   limits: { five_hour: 'límite de sesión', seven_day: 'límite semanal', spend_limit: 'límite de gasto' },
-  limit: (name, percent, resets) =>
-    `${name}: ${percent}%${resets === undefined ? '' : ` (reinicia en ${resets})`}`,
+  limit: (name, percent, resets, isFirst = true) =>
+    `${name}: ${percent}%${resets === undefined ? '' : ` (${isFirst ? 'reinicia en' : 'en'} ${resets})`}`,
   noLimits: 'Claude Code no ha informado límites en esta sesión.',
   runsOut: (limit, time) => `A este ritmo, el ${limit} se agota en unos ${time}`,
   language: 'Los runners ahora hablan español.',

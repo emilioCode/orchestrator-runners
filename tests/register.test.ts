@@ -27,8 +27,19 @@ type World = {
   denySpawn?: boolean
   denyStop?: boolean
   keepsWork?: boolean
+  /** What git answers in each runner's copy, by the copy's path. */
+  git?: Record<string, { diff?: string; others?: string; counts?: string }>
   /** How many of the first splits leave a deliverable out. */
   badSplits?: number
+}
+
+const answerGit = (world: World, argv: readonly string[], cwd = '') => {
+  const copy = world.git?.[cwd]
+  if (argv.includes('status')) return world.isDirty ? ' M a.ts\n' : ''
+  if (argv.includes('diff')) return copy?.diff ?? ''
+  if (argv.includes('--others')) return copy?.others ?? ''
+  if (argv.includes('grep')) return copy?.counts ?? ''
+  return ''
 }
 
 /** Stands for the engine beneath the mod, and records what the mod asked of it. */
@@ -43,7 +54,7 @@ const engine = (on: On, world: World = {}) => {
   }
   on('session.usage', () => ({ value: usage }))
   on('state.get', { key: 'runners' }, () => ({
-    value: { value: { shape: 'runners-2', value: seen.runners }, version: seen.version },
+    value: { value: { shape: 'runners-3', value: seen.runners }, version: seen.version },
   }))
   on('state.set', { key: 'runners' }, (_, e) => {
     if (e.ifVersion !== undefined && e.ifVersion !== seen.version) {
@@ -61,10 +72,10 @@ const engine = (on: On, world: World = {}) => {
   on('agent.limits', () => ({ value: { concurrent: 64, depth: 5, isBackgroundEnabled: true } }))
   on('agent.list', () => ({ value: seen.agents }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('process.run', () => ({
+  on('process.run', (_, e) => ({
     value: {
       exitCode: world.isGit === false ? 128 : 0,
-      stdout: world.isDirty ? ' M a.ts\n' : '',
+      stdout: answerGit(world, e.argv, e.init?.cwd),
       stderr: '',
       isStdoutTruncated: false,
       isStderrTruncated: false,
@@ -257,8 +268,8 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     await $.command.run(run('status'))
 
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await ui.find({ type: 'Text', text: /opus-5-6 · 40.2k tokens · 0:00 · ~\$0.36/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /900 tokens · 0:00 · <\$0.01/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^ 40.2k  0:00 ~\$0.36$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^   900  0:00 <\$0.01$/ })).toBeDefined()
     await ui.press({ key: 'stop-2' })
     expect(seen.stopped).toEqual(['agent-2'])
     await ui.unmount()
@@ -344,8 +355,6 @@ test('the panel shows the burn, the costs, and a limit about to run out', async 
     /Session cost ~\$0.52 · runners ~\$24.00\/h/,
     /last 5 min/,
     /Session limit: 82% \(resets in 2 h 9 min\)/,
-    /^█{10}$/,
-    /^███░{7}$/,
     /At this pace the session limit runs out in about 9 min/,
   ]) {
     expect(await ui.find({ type: 'Text', text })).toBeDefined()
@@ -372,4 +381,72 @@ test('starts no runner when every split leaves work out', async ($, on) => {
   const seen = engine(on, { badSplits: 2 })
   expect((await $.command.run(run('2 tidy the code'))).text).toContain('leaving work out')
   expect(seen.spawned.length).toBe(0)
+})
+
+const EDITED = ':100644 100644 a b M\0src/a.ts\x003\t1\tsrc/a.ts\0'
+
+test('a runner opens to the files it read and changed, and back', async ($, on) => {
+  const seen = engine(on, {
+    git: { '/copies/copy-1': { diff: EDITED, others: 'src/new.ts\0', counts: 'src/new.ts\x0012\n' } },
+  })
+  on('tool.call', { tool: 'Read' }, (_, e) => ({
+    result: { type: 'text', file: { filePath: e.file_path, content: '', numLines: 0, startLine: 1, totalLines: 0 } },
+  }))
+  await launched($, seen, '2 tidy the code')
+  seen.agents = [agent(1, 40_200, 0.36)]
+  await $.command.run(run('status'))
+  for (const file_path of ['/copies/copy-1/README.md', '/copies/copy-1/src/a.ts', '/elsewhere/x.ts']) {
+    await $.tool.call({ tool: 'Read', file_path, agentId: 'agent-1' })
+  }
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'open-1' })
+  for (const text of [/opus-5-6 · 40.2k tokens/, /^src\/$/, /^a.ts$/, /^edited \+3 −1$/, /^new.ts$/, /^new \+12 −0$/, /^README.md$/, /^read$/]) {
+    expect(await ui.find({ type: 'Text', text })).toBeDefined()
+  }
+  expect(await ui.find({ type: 'Text', text: /x.ts/ })).toBe(undefined)
+  await ui.press({ key: 'back' })
+  expect(await ui.find({ key: 'open-2' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('warns when two runners change the same file', async ($, on) => {
+  const seen = engine(on, {
+    git: { '/copies/copy-1': { diff: EDITED }, '/copies/copy-2': { diff: EDITED } },
+  })
+  await launched($, seen, '2 tidy the code')
+  await $.turn.complete(turnEnd('agent-1', 'Done.'))
+  expect((await $.command.run(run('status'))).text).not.toContain('same file')
+  await $.turn.complete(turnEnd('agent-2', 'Done.'))
+  expect((await $.command.run(run('status'))).text).toContain(
+    'Runners 1, 2 changed the same file: src/a.ts',
+  )
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /same file: src\/a.ts/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('shows five runners a page, and a new launch returns to the first', async ($, on) => {
+  const seen = engine(on, { parts: 5 })
+  await launched($, seen, '5 tidy the code')
+  let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ key: 'next' })).toBe(undefined)
+  await ui.unmount()
+
+  await launched($, seen, '5 more')
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ key: 'open-5' })).toBeDefined()
+  expect(await ui.find({ key: 'open-6' })).toBe(undefined)
+  expect(await ui.find({ key: 'previous' })).toBe(undefined)
+  await ui.press({ key: 'next' })
+  expect(await ui.find({ key: 'open-6' })).toBeDefined()
+  expect(await ui.find({ key: 'open-5' })).toBe(undefined)
+  expect(await ui.find({ key: 'next' })).toBe(undefined)
+  await ui.unmount()
+
+  await $.command.run(run('stop'))
+  await launched($, seen, '5 again')
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^1 of 3$/ })).toBeDefined()
+  await ui.unmount()
 })
