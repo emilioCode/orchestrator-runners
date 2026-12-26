@@ -107,6 +107,21 @@ Click a changed file to see its lines:
 - It catches what an agent plainly writes; **it is not a security barrier**, and a disguised command or a script file can get past it.
 - Runners inherit your session's permissions.
 
+## 🔒 What it runs and sends
+
+The mod has no server, no telemetry and no network calls of its own. Everything goes through Claude Code, with your account.
+
+| What | Details |
+| --- | --- |
+| 🖥️ **Programs** | Only `git`: `status`, `ls-files`, `rev-parse`, `diff` and `grep`, to find your last commit and read what each runner changed. Claude Code creates each runner's worktree and removes it if it has no changes |
+| 📤 **Sent to Claude to split the task** | Your task and the names of up to 400 files tracked by git, not their contents. With one runner there is no split and no such call |
+| 🤖 **Given to each runner** | Its part, your whole task, the titles of the other parts, the rules for working in its worktree, and how to report progress. From there it works as any Claude Code subagent: what it reads goes to Claude |
+| 🧰 **Tools** | It adds one, `progress`, which only the runners see and which only updates the panel. It calls one itself, `TaskStop`, when you stop a runner |
+| 👀 **Hooks on `Read`, `Edit` and `Write`** | They note which file a runner used, to show it in the panel. They change neither the call nor its result |
+| 🛑 **Hook on `Bash` and `Monitor` permissions** | This is the command brake. It can only turn a runner's command into a question for you, or refuse it if the check itself fails; it never allows one. Besides the cases above, it asks about recursive permission changes, downloads piped into a shell, and commands that delete databases or cloud resources |
+| 🔄 **Hook on session start** | It brings back your language and view, also after `/clear`. It sends no message |
+| 💾 **Saved on your machine** | Your language and your view. It asks for no keys or passwords, and looks for none |
+
 ## ⚙️ Options
 
 | Option | Default | What it does |

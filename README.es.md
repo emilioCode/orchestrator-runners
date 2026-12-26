@@ -107,6 +107,21 @@ Haz clic en un archivo cambiado para ver sus líneas:
 - Detecta lo que un agente escribe a la vista; **no es una barrera de seguridad**, y un comando disfrazado o un archivo de script puede pasar.
 - Los runners heredan los permisos de tu sesión.
 
+## 🔒 Qué ejecuta y qué envía
+
+El mod no tiene servidor, ni telemetría, ni conexiones de red propias. Todo pasa por Claude Code, con tu cuenta.
+
+| Qué | Detalle |
+| --- | --- |
+| 🖥️ **Programas** | Solo `git`: `status`, `ls-files`, `rev-parse`, `diff` y `grep`, para saber cuál es tu último commit y leer qué cambió cada runner. Claude Code crea el worktree de cada runner y lo elimina si no tiene cambios |
+| 📤 **Lo que se envía a Claude para dividir la tarea** | Tu tarea y los nombres de hasta 400 archivos registrados en git, no su contenido. Con un solo runner no hay división ni esa llamada |
+| 🤖 **Lo que recibe cada runner** | Su parte, tu tarea completa, los títulos de las otras partes, las reglas para trabajar en su worktree y cómo avisar de su progreso. Desde ahí trabaja como cualquier subagente de Claude Code: lo que lee va a Claude |
+| 🧰 **Herramientas** | Agrega una, `progress`, que solo ven los runners y solo actualiza el panel. Usa una por su cuenta, `TaskStop`, cuando detienes un runner |
+| 👀 **Hooks en `Read`, `Edit` y `Write`** | Anotan qué archivo usó un runner, para mostrarlo en el panel. No cambian ni la llamada ni su resultado |
+| 🛑 **Hook en los permisos de `Bash` y `Monitor`** | Es el freno de comandos. Solo puede convertir el comando de un runner en una pregunta para ti, o rechazarlo si falla la propia comprobación; nunca permite uno. Además de los casos de arriba, pregunta por cambios de permisos recursivos, descargas que pasan directo a una consola y comandos que borran bases de datos o recursos en la nube |
+| 🔄 **Hook al iniciar la sesión** | Recupera tu idioma y tu vista, también después de `/clear`. No envía ningún mensaje |
+| 💾 **Lo que guarda en tu máquina** | Tu idioma y tu vista. No pide claves ni contraseñas, ni las busca |
+
 ## ⚙️ Opciones
 
 | Opción | Por defecto | Qué hace |
