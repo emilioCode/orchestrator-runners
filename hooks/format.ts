@@ -1,3 +1,4 @@
+import type { Report, Verdict } from './clean'
 import type { Runner } from '../types'
 import type { Text } from './text'
 
@@ -97,11 +98,56 @@ export const statusText = (t: Text, runners: readonly Runner[], now: number): st
         `${runner.id}. ${runner.title}`,
         `   ${t.status[runner.status]} · ${facts(t, runner, now)}`,
       ]
-      if (runner.worktree) lines.push(`   ${runner.worktree.path}`)
+      const folder = runner.worktree?.path ?? (runner.isIsolated ? runner.cwd : undefined)
+      if (folder !== undefined) lines.push(`   ${folder}`)
       if (runner.note) lines.push(`   ${runner.note.split('\n')[0]}`)
       return lines.join('\n')
     })
     .join('\n')
+}
+
+const FEW = 3
+
+const named = (t: Text, files: readonly string[]) =>
+  `${files.slice(0, FEW).join(', ')}${files.length > FEW ? t.clean.more(files.length - FEW) : ''}`
+
+/** What `/runners clean` removed and kept, and why. */
+export const cleanText = (t: Text, report: Report): string => {
+  if ('failed' in report) return t.clean.failed(report.failed)
+  const { verdicts, main = 'main' } = report
+  if (verdicts.length === 0) return t.clean.none
+  const why = ({ reason }: Verdict): string => {
+    switch (reason.kind) {
+      case 'removed':
+        return t.clean.merged(main)
+      case 'changes':
+      case 'ignored':
+        return t.clean[reason.kind](named(t, reason.files))
+      case 'ahead':
+        return t.clean.ahead(reason.count, main)
+      case 'error':
+        return t.clean.error(reason.detail)
+      case 'main':
+        return t.clean.isMain
+      default:
+        return t.clean[reason.kind]
+    }
+  }
+  const removed = verdicts.filter(one => one.reason.kind === 'removed').length
+  const lines = verdicts.map(one => {
+    const isRemoved = one.reason.kind === 'removed'
+    const notes = [why(one)]
+    if (isRemoved) {
+      notes.push(
+        one.branchKept === undefined
+          ? t.clean.branchDeleted
+          : t.clean.branchKept(one.branch ?? '', one.branchKept),
+      )
+      if (one.dropped?.length) notes.push(t.clean.dropped(named(t, one.dropped)))
+    }
+    return `${isRemoved ? `✓ ${t.clean.removed}` : `• ${t.clean.kept}`}: ${one.name} [${one.branch ?? t.clean.noBranch}]\n   ${notes.join('; ')}`
+  })
+  return [t.clean.summary(removed, verdicts.length - removed), ...lines].join('\n')
 }
 
 /** `2 h 10 min`, `3 d 4 h`: the two largest units, never less than a minute. */

@@ -14,6 +14,8 @@ test('reads status, stop and help', async () => {
   expect(parse('')).toEqual({ kind: 'help' })
   expect(parse('status')).toEqual({ kind: 'status' })
   expect(parse('panel')).toEqual({ kind: 'panel' })
+  expect(parse('clean')).toEqual({ kind: 'clean' })
+  expect(parse('clean all').kind).toBe('error')
   expect(parse('lang es')).toEqual({ kind: 'language', language: 'es' })
   expect(parse('stop')).toEqual({ kind: 'stop' })
   expect(parse('stop 2')).toEqual({ kind: 'stop', id: 2 })
