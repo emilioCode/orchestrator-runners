@@ -67,7 +67,7 @@ Haz clic en un archivo cambiado para ver sus líneas:
 
 ![Las líneas que un runner agregó y quitó en un archivo](docs/changes-es.png)
 
-*La ruta y los porcentajes de límite son de ejemplo. En el panel, en amarillo, los archivos que también cambió otro runner.*
+*Los porcentajes de límite son de ejemplo. En el panel, en amarillo, los archivos que también cambió otro runner.*
 
 ## 🔍 Cómo funciona
 
