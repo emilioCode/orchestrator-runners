@@ -26,6 +26,8 @@ export type Runner = {
   base?: string
   /** The runner's own git worktree; absent once it was removed. */
   worktree?: { name: string; path: string; vcs: string; branch?: string }
+  /** The folder a subagent Claude started works in, shared with the session. */
+  cwd?: string
   /** The runner's final answer, or why it failed. */
   note?: string
 }
@@ -38,8 +40,8 @@ export type Change = {
   removed?: number
 }
 
-/** The files a runner touched, their paths within its worktree. */
-export type Touched = { reads: string[]; changes: Change[]; lately?: Lately }
+/** The files a runner touched, their paths within its folder. */
+export type Touched = { reads: string[]; changes: Change[]; lately?: Lately; writes?: string[] }
 
 /** The file a runner last read or wrote. */
 export type Lately = { action: 'read' | 'wrote'; path: string }
@@ -87,6 +89,10 @@ declare module 'claude-code' {
       now: number
       /** Kept in the mod's store too, for the next sessions. */
       language: Language
+      /** Whether Claude is told to hand its work to subagents. Kept in the store too. */
+      auto: boolean
+      /** The name other sessions message this one by; empty while unknown. */
+      sessionName: string
     }
   }
 }

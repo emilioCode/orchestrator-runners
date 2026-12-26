@@ -6,7 +6,7 @@
 
 🌐 [English](README.md) · **Español**
 
-Mod para Claude Code que divide una tarea entre varios subagentes ("runners"), los lanza en paralelo y muestra en vivo sus tokens, tiempo, costo estimado y archivos.
+Mod para Claude Code que hace que Claude reparta tus tareas en subagentes ("runners"), o divide una entre varios en paralelo, y muestra en vivo sus tokens, tiempo, costo estimado y archivos.
 
 ![Lanzar tres runners, abrir uno junto a la lista y ver los cambios de uno de sus archivos](docs/demo-es.gif)
 
@@ -16,12 +16,13 @@ Mod para Claude Code que divide una tarea entre varios subagentes ("runners"), l
 
 | Función | Qué te da |
 | --- | --- |
+| 🤖 **Modo automático** | Escribes como siempre: Claude reparte su trabajo en subagentes y el panel los muestra |
 | 🚀 **Runners en paralelo** | Un comando divide la tarea y lanza un runner por parte |
 | 📊 **Progreso en vivo** | Barra de progreso, modelo, effort, tokens, tiempo y costo de cada runner |
 | 📂 **Archivos y cambios** | Haz clic en un runner para ver sus archivos, y en un archivo para ver sus líneas |
-| 🌿 **Trabajo aislado** | Cada runner tiene su propio worktree de git; nada se une por ti |
+| 🌿 **Trabajo aislado** | Cada runner de `/runners` tiene su propio worktree de git; nada se une por ti |
 | 💰 **Costos y límites** | Costo de sesión, quemado de tokens y tus límites de 5 horas y 7 días |
-| 🛑 **Freno de comandos** | Claude Code te pregunta antes de un comando peligroso de un runner |
+| 🛑 **Freno de comandos** | Claude Code te pregunta antes de un comando peligroso de un runner, en tu carpeta o en un worktree |
 
 ## 📦 Instalación
 
@@ -42,6 +43,7 @@ Comprobado con Claude Code 2.1.358 en terminal. Los runners necesitan un reposit
 | 💰 `/runners panel` | Abre el panel de costos |
 | ⏹️ `/runners stop [id]` | Detiene un runner, o todos |
 | 🌐 `/runners lang <en\|es>` | Cambia el idioma |
+| 🤖 `/runners auto <on\|off>` | Activa o desactiva el modo automático (activado por defecto) |
 
 ### Teclas y botones
 
@@ -69,11 +71,23 @@ Haz clic en un archivo cambiado para ver sus líneas:
 
 ## 🔍 Cómo funciona
 
+### 📨 Enviar tareas desde otra sesión
+
+El panel muestra el nombre de su sesión. En otra sesión de Claude Code del mismo equipo, di algo como "envía esta tarea a la sesión <nombre>". El mensaje llega aquí y, en modo automático, Claude lo reparte en subagentes. Con `/rename` le das un nombre que no cambia. Un mensaje de otra sesión no trae tus permisos: esta sesión puede preguntarte antes de actuar.
+
+### 🤖 Modo automático
+
+- Escribes como siempre. Claude recibe la instrucción de delegar cada tarea en subagentes, con el contexto de la conversación, y de responder él mismo las preguntas cortas. Es una instrucción, no un bloqueo: alguna vez puede hacer algo él mismo.
+- Todo subagente que Claude lanza aparece en el panel, también con el modo desactivado.
+- Estos subagentes trabajan **directamente en tu carpeta**, no en un worktree: sus cambios están ahí al momento, y dos de ellos pueden pisarse.
+- Sus archivos son los que usaron con `Read`, `Edit` y `Write`. Los cambios hechos con comandos de shell no se listan, y las líneas de un archivo pueden incluir tus cambios sin commit.
+- Delegar gasta más tokens que hacer el trabajo en la conversación principal. `maxRunners` no limita estos subagentes.
+
 ### 📊 El panel principal
 
 🔵 trabajando · 🟢 listo · 🔴 falló
 
-- Está siempre sobre el prompt, incluso antes de lanzar nada. Resume los runners, sus tokens, tiempo y costo, y tus límites de uso (5 horas y 7 días).
+- Está siempre sobre el prompt, incluso antes de lanzar nada. Resume los runners, sus tokens, tiempo y costo, y tus límites de uso (5 horas y 7 días). Tiene un borde de color, los runners van en otro dentro, y arriba sale el nombre de la sesión.
 - Lista hasta cinco runners por página, menos en una terminal baja. Primero salen los fallos del último lanzamiento, luego los que trabajan y después los terminados.
 - La **barra de progreso** cuenta pasos, no tiempo: cada runner planifica sus pasos y avisa cuando termina uno, con una pequeña herramienta oculta en tu conversación principal. Si su parte es un solo archivo largo, la barra puede llenarse de golpe, y si no avisa, queda vacía hasta que termine. Los avisos gastan algunos tokens más.
 - Cada runner muestra su **modelo y su effort** (`low`, `med`, `high`, `xhigh`, `max`). El effort es el que llevó su última petición: aparece unos segundos después de arrancar, y queda vacío si el modelo no lo usa.
@@ -88,7 +102,7 @@ Haz clic en un archivo cambiado para ver sus líneas:
 
 ### 🌿 Tu código
 
-- Cada runner trabaja en su propio worktree de git, a partir de tu **último commit**: los cambios sin commit no se incluyen.
+- Cada runner lanzado con `/runners` trabaja en su propio worktree de git, a partir de tu **último commit**: los cambios sin commit no se incluyen.
 - El mod no hace commit ni une nada a tu rama. Si un runner deja cambios, su worktree se conserva y `status` muestra la ruta; si no, se elimina.
 - ⚠️ Si dos runners cambian el mismo archivo, el panel y `status` lo avisan antes de que unas su trabajo.
 - Los worktrees se crean en `.claude/worktrees/`. Agrega esa ruta a tu `.gitignore`.
@@ -116,11 +130,12 @@ El mod no tiene servidor, ni telemetría, ni conexiones de red propias. Todo pas
 | 🖥️ **Programas** | Solo `git`: `status`, `ls-files`, `rev-parse`, `diff` y `grep`, para saber cuál es tu último commit y leer qué cambió cada runner. Claude Code crea el worktree de cada runner y lo elimina si no tiene cambios |
 | 📤 **Lo que se envía a Claude para dividir la tarea** | Tu tarea y los nombres de hasta 400 archivos registrados en git, no su contenido. Con un solo runner no hay división ni esa llamada |
 | 🤖 **Lo que recibe cada runner** | Su parte, tu tarea completa, los títulos de las otras partes, las reglas para trabajar en su worktree y cómo avisar de su progreso. Desde ahí trabaja como cualquier subagente de Claude Code: lo que lee va a Claude |
-| 🧰 **Herramientas** | Agrega una, `progress`, que solo ven los runners y solo actualiza el panel. Usa una por su cuenta, `TaskStop`, cuando detienes un runner |
+| 🧰 **Herramientas** | Agrega una, `progress`, que solo ven los runners y solo actualiza el panel. Usa una por su cuenta, `TaskStop`, cuando detienes un runner. También llama a `ListAgents` para leer el nombre de tu sesión |
 | 👀 **Hooks en `Read`, `Edit` y `Write`** | Anotan qué archivo usó un runner, para mostrarlo en el panel. No cambian ni la llamada ni su resultado |
 | 🛑 **Hook en los permisos de `Bash` y `Monitor`** | Es el freno de comandos. Solo puede convertir el comando de un runner en una pregunta para ti, o rechazarlo si falla la propia comprobación; nunca permite uno. Además de los casos de arriba, pregunta por cambios de permisos recursivos, descargas que pasan directo a una consola y comandos que borran bases de datos o recursos en la nube |
-| 🔄 **Hook al iniciar la sesión** | Recupera tu idioma y tu vista, también después de `/clear`. No envía ningún mensaje |
-| 💾 **Lo que guarda en tu máquina** | Tu idioma y tu vista. No pide claves ni contraseñas, ni las busca |
+| 🤖 **Hooks en el prompt de sistema y al arrancar un subagente** | En modo automático añaden la instrucción de delegar. A cada subagente que Claude lanza se le pide además que informe su progreso, y `git rev-parse` encuentra su carpeta y su commit |
+| 🔄 **Hook al iniciar la sesión** | Recupera tu idioma, tu vista y tu modo, también después de `/clear`. No envía ningún mensaje |
+| 💾 **Lo que guarda en tu máquina** | Tu idioma, tu vista y tu modo. No pide claves ni contraseñas, ni las busca |
 
 ## ⚙️ Opciones
 

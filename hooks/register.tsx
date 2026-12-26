@@ -1,10 +1,11 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
 import type { Diff, Language, Lately, Layout, Runner, Spending, Touched, View } from '../types'
 import { dangerOf } from './brake'
 import { branches } from './branches'
 import { addSample, byModel, chart, paceOf, perMinute, spark, timeLeft } from './burn'
+import { DELEGATE_SECTION, track } from './delegate'
 import { readPatch, wrapLines } from './diff'
 import { MOST_FILES, conflicts, readDiff, readUntracked, tree, within } from './files'
 import {
@@ -27,6 +28,7 @@ import {
 } from './format'
 import { parse } from './parse'
 import { filled, PROGRESS_REQUEST, progressSpec, readProgress } from './progress'
+import { readSessionName } from './session'
 import { SPLIT_SCHEMA, readParts, runnerPrompt, splitPrompt } from './split'
 import type { Part } from './split'
 import { textFor } from './text'
@@ -58,6 +60,10 @@ const spending = atom({ plugin: 'orchestrator-runners', key: 'spending' } as con
 const shownAt = atom({ plugin: 'orchestrator-runners', key: 'now' } as const, 0)
 
 const language = atom({ plugin: 'orchestrator-runners', key: 'language' } as const, 'en')
+
+const auto = atom({ plugin: 'orchestrator-runners', key: 'auto' } as const, true)
+
+const sessionName = atom({ plugin: 'orchestrator-runners', key: 'sessionName' } as const, '')
 
 const layout = atom(
   { plugin: 'orchestrator-runners', key: 'layout' } as const,
@@ -97,6 +103,9 @@ const fitting = (count: number, room: number, most: number) =>
 const PACE_COLUMNS = 8
 const BAR_COLUMNS = 8
 const PANE = 'orchestrator-runners'
+/** Each frame, the panel's and the runners', takes a row above and below, and two columns on each side. */
+const FRAME_ROWS = 2
+const FRAME_COLUMNS = 4
 /** Opens the pane; first of all, as the engine seats at any width only what a press asks. */
 /** Above the prompt the pane stays low, so that the list fits under it; a file's lines may take more. */
 const paneRows = (file: string | undefined) => (file === undefined ? 6 : undefined)
@@ -157,6 +166,14 @@ const refresh = async ($: EngineInterface) => {
   await update($, shownAt, () => now)
 }
 
+/** Reads the session's name, which Claude Code gives or `/rename` changes. */
+const naming = async ($: EngineInterface) => {
+  const answer = await $.tool.call({ tool: 'ListAgents' })
+  if (answer.deny !== undefined || answer.isError) return
+  const name = readSessionName(answer.result.listing)
+  if (name !== undefined) await update($, sessionName, () => name)
+}
+
 // Without the lock, the runner's own git commands never wait for these.
 const gitIn = ($: EngineInterface, cwd: string, args: readonly string[]) =>
   $.process.run(['git', '--no-optional-locks', '--literal-pathspecs', ...args], { cwd })
@@ -168,9 +185,9 @@ const readShown = async ($: EngineInterface, id: number) => {
   const runner = (await read($, runners)).find(one => one.id === id)
   const kind = (await read($, files))[id]?.changes.find(one => one.path === file)?.kind
   const patchOf = async (): Promise<Diff['lines']> => {
-    if (!runner?.worktree || !kind) return undefined
+    const folder = runner?.worktree?.path ?? runner?.cwd
+    if (!runner || !folder || !kind) return undefined
     const args = ['diff', '--no-color', '--no-ext-diff', '--no-renames']
-    const folder = runner.worktree.path
     const tracked = await gitIn($, folder, [...args, runner.base || 'HEAD', '--', file])
     if (tracked.exitCode !== 0) return undefined
     if (tracked.stdout !== '' || kind !== 'new') return readPatch(tracked.stdout)
@@ -186,11 +203,15 @@ const readShown = async ($: EngineInterface, id: number) => {
 /** Reads from git what the runner changed, by whatever means it did. */
 const scan = async ($: EngineInterface, id: number) => {
   const before = (await read($, runners)).find(one => one.id === id)
-  if (!before?.worktree) return
-  const git = (...args: string[]) => gitIn($, before.worktree!.path, args)
+  const folder = before?.worktree?.path ?? before?.cwd
+  if (!before || !folder) return
+  // A shared folder holds others' changes too, so only what this one wrote is read.
+  const only = before.worktree ? [] : ((await read($, files))[id]?.writes ?? [])
+  if (!before.worktree && only.length === 0) return
+  const git = (...args: string[]) => gitIn($, folder, args)
   const [diff, others] = await Promise.all([
-    git('diff', '--raw', '--numstat', '-z', '--no-renames', '--no-ext-diff', before.base || 'HEAD'),
-    git('ls-files', '--others', '--exclude-standard', '-z'),
+    git('diff', '--raw', '--numstat', '-z', '--no-renames', '--no-ext-diff', before.base || 'HEAD', '--', ...only),
+    git('ls-files', '--others', '--exclude-standard', '-z', '--', ...only),
   ])
   if (diff.exitCode !== 0 || others.exitCode !== 0) return
   const paths = others.stdout.split('\0').filter(Boolean).slice(0, MOST_FILES)
@@ -442,14 +463,21 @@ const note = async (
 ) => {
   if (!agentId) return
   const runner = (await read($, runners)).find(one => one.agentId === agentId)
-  const path = runner?.worktree && within(runner.worktree.path, file)
+  const folder = runner?.worktree?.path ?? runner?.cwd
+  const path = folder === undefined ? undefined : within(folder, file)
   if (!runner || !path) return
   await update($, files, all => {
-    const { reads, changes } = all[runner.id] ?? { reads: [], changes: [] }
+    const { reads, changes, writes = [] } = all[runner.id] ?? { reads: [], changes: [] }
+    const isWritten = action === 'wrote' && !writes.includes(path) && writes.length < MOST_FILES
     const isNew = action === 'read' && !reads.includes(path) && reads.length < MOST_FILES
     return {
       ...all,
-      [runner.id]: { reads: isNew ? [...reads, path] : reads, changes, lately: { action, path } },
+      [runner.id]: {
+        reads: isNew ? [...reads, path] : reads,
+        writes: isWritten ? [...writes, path] : writes,
+        changes,
+        lately: { action, path },
+      },
     }
   })
 }
@@ -468,10 +496,12 @@ const conflictText = async ($: EngineInterface, t: Texts) => {
   return first && t.conflict(first.path, first.ids, found.length - 1)
 }
 
-/** The person's language and layout, as they last chose them. */
+/** The person's language, mode and layout, as they last chose them. */
 const recall = async ($: EngineInterface) => {
   const stored = await $.store.get('language')
   if (stored === 'en' || stored === 'es') await update($, language, () => stored)
+  const delegating = await $.store.get('auto')
+  if (typeof delegating === 'boolean') await update($, auto, () => delegating)
   const arranged = await $.store.get('layout')
   if (arranged === 'list' || arranged === 'tree') await update($, layout, () => arranged)
 }
@@ -488,6 +518,7 @@ export const register: Register = (on, options) => {
     })
     await $.tool.register(progressSpec)
     void refresh($).catch(() => {})
+    void naming($).catch(() => {})
     // A reload drops the timer while the runners go on.
     if ((await read($, runners)).some(isActive)) watch($)
     return next(e)
@@ -499,6 +530,7 @@ export const register: Register = (on, options) => {
     if (e.source === 'clear') {
       await recall($)
       void refresh($).catch(() => {})
+      void naming($).catch(() => {})
     }
     return result
   })
@@ -511,16 +543,20 @@ export const register: Register = (on, options) => {
         return { text: t.help }
       case 'error':
         return { text: `${t.usage[command.error]}\n\n${t.help}` }
-      case 'status':
+      case 'status': {
         await refresh($)
+        await naming($).catch(() => {})
+        const name = await read($, sessionName)
         return {
           text: [
+            name !== '' && `${t.thisSession} ${name}`,
             statusText(t, await read($, runners), await $.clock.now()),
             await conflictText($, t),
           ]
             .filter(Boolean)
             .join('\n\n'),
         }
+      }
       case 'panel': {
         await update($, view, one => ({ ...one, open: undefined, file: undefined }))
         const { isPlaced } = await openPanel($)
@@ -529,6 +565,10 @@ export const register: Register = (on, options) => {
       case 'language':
         await speak($, command.language)
         return { text: (await texts($)).language }
+      case 'auto':
+        await update($, auto, () => command.isOn)
+        await $.store.set('auto', command.isOn)
+        return { text: command.isOn ? t.autoOn : t.autoOff }
       case 'stop':
         return { text: await stop($, command.id) }
       case 'launch':
@@ -538,10 +578,54 @@ export const register: Register = (on, options) => {
     }
   })
 
+  on('command.run', { command: 'rename' }, async ($, e, next) => {
+    const result = await next(e)
+    await naming($).catch(() => {})
+    return result
+  })
+
+  // In automatic mode Claude is told to hand its work to subagents.
+  on('prompt.compose', async ($, e, next) => {
+    const result = await next(e)
+    if (!e.tools.includes('Agent') || !(await read($, auto))) return result
+    return {
+      sections: [
+        ...result.sections,
+        { id: 'orchestrator-runners:delegate', text: DELEGATE_SECTION, scope: 'session' as const },
+      ],
+    }
+  })
+
+  // Every subagent Claude starts shows in the panel; `/runners` lists its own.
+  on('agent.spawn', async ($, e, next) => {
+    if (next.origin.plugin === 'orchestrator-runners') return next(e)
+    // A resumed or forked run keeps the prompt it has.
+    const isAsked = !e.resume && !e.fork && !e.workflow
+    const agent = await next(isAsked ? { ...e, prompt: `${e.prompt}\n\n${PROGRESS_REQUEST}` } : e)
+    if (agent.deny !== undefined || !agent.agentId) return agent
+    const { agentId, model } = agent
+    await (async () => {
+      const here = e.cwd ?? (await $.session.cwd())
+      const top = await gitIn($, here, ['rev-parse', '--show-toplevel', 'HEAD'])
+      const [root, head] = top.exitCode === 0 ? top.stdout.trim().split('\n') : []
+      const startedAt = await $.clock.now()
+      const title = e.description || e.subagentType
+      await update($, runners, list =>
+        track(list, { agentId, model, title, startedAt, cwd: root || here, base: head }),
+      )
+      await update($, shownAt, () => startedAt)
+      watch($)
+      // The panel is a view: failing to list one must not undo its start.
+    })().catch(() => {})
+    return agent
+  })
+
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
     if (!e.agentId) {
       void refresh($).catch(() => {})
+      // The name is set from the first messages, so it is read after each turn.
+      await naming($).catch(() => {})
       return result
     }
     const runner = (await read($, runners)).find(one => one.agentId === e.agentId)
@@ -615,6 +699,19 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     const { Box, Button, Text } = $.ui.resolve(e)
+    const width = e.props.bodyColumns - FRAME_COLUMNS
+    const frame = (content: RenderChildren) => (
+      <Box flexDirection="column" borderStyle="round" borderColor={BLUE} paddingX={1}>
+        {content}
+      </Box>
+    )
+    /** Where the runners go, framed within the panel. */
+    const place = (content: RenderChildren) => (
+      <Box flexDirection="column" borderStyle="round" borderColor={BLUE} paddingX={1}>
+        {content}
+      </Box>
+    )
+    const inner = width - FRAME_COLUMNS
     const chosen = await read($, language)
     const t = textFor(chosen)
     const languageSwitch = (
@@ -623,6 +720,18 @@ export const register: Register = (on, options) => {
         {' | '}
         <Text bold={chosen === 'es'} dimColor={chosen !== 'es'}>ES</Text>
       </Button>
+    )
+    const name = await read($, sessionName)
+    const nameRows = name === '' ? 0 : 1
+    const nameLine = name !== '' && (
+      <Box gap={1}>
+        <Box flexShrink={0}>
+          <Text dimColor>{t.thisSession}</Text>
+        </Box>
+        <Text bold color={BLUE} wrap="truncate-end">
+          {name}
+        </Text>
+      </Box>
     )
     const list = await read($, runners)
     const now = await read($, shownAt)
@@ -647,21 +756,24 @@ export const register: Register = (on, options) => {
       />
     )
     if (list.length === 0) {
-      return (
+      return frame(
         <Box flexDirection="column">
-          <Box justifyContent="space-between" gap={2}>
-            <Text bold wrap="truncate-end">
-              {t.none}
-            </Text>
-            <Box flexShrink={0}>{languageSwitch}</Box>
-          </Box>
+          {nameLine}
           <Box justifyContent="space-between" gap={2}>
             <Text dimColor wrap="truncate-end">
               {[usd !== undefined && t.session(dollars(t, usd)), limitText].filter(Boolean).join(' · ')}
             </Text>
-            <Box flexShrink={0}>{costs}</Box>
+            <Box gap={1} flexShrink={0}>
+              {costs}
+              {languageSwitch}
+            </Box>
           </Box>
-        </Box>
+          {place(
+            <Text bold wrap="truncate-end">
+              {t.none}
+            </Text>,
+          )}
+        </Box>,
       )
     }
 
@@ -722,9 +834,10 @@ export const register: Register = (on, options) => {
     const paceText = tokenPace !== undefined && t.perMinute(tokens(t, Math.round(tokenPace)))
     // Whole or not at all: the costs show it too.
     const isPaceShown =
-      paceText && summary.length + paceText.length + t.costs.length + 9 <= e.props.bodyColumns
+      paceText && summary.length + paceText.length + t.costs.length + 9 <= width
     const head = (
       <Box flexDirection="column">
+        {nameLine}
         <Box justifyContent="space-between" gap={2}>
           <Text bold wrap="truncate-end">
             {t.counts(sum.active, sum.ended, sum.failed)}
@@ -749,10 +862,10 @@ export const register: Register = (on, options) => {
       </Box>
     )
     // Not `maxRows`: Claude Code may draw a row of its own in the band.
-    const room = isTerminal ? e.props.scroll.bodyRows - warnings.length : 40
+    const room = isTerminal ? e.props.scroll.bodyRows - 2 * FRAME_ROWS - nameRows - warnings.length : 40
     // Every row keeps the width of its button, so that the columns line up.
     const stopColumns = sum.active > 0 ? t.stop.length + 4 : 0
-    const barColumns = isTerminal && e.props.bodyColumns < 100 ? 6 : BAR_COLUMNS
+    const barColumns = isTerminal && inner < 100 ? 6 : BAR_COLUMNS
     const bar = (runner: Runner) => (
       <Box mono flexShrink={0}>
         <Text color={COLOR[runner.status]}>{'█'.repeat(filled(runner, barColumns))}</Text>
@@ -768,147 +881,153 @@ export const register: Register = (on, options) => {
         shown.treePage,
         fitting(rows.length, room - (hasRoot ? 3 : 2), 10),
       )
-      const titleColumns = Math.max(12, e.props.bodyColumns - stopColumns - MODEL_COLUMNS - effortColumns - 31)
-      return (
+      const titleColumns = Math.max(12, inner - stopColumns - MODEL_COLUMNS - effortColumns - 31)
+      return frame(
         <Box flexDirection="column">
           {head}
-          {hasRoot && (
-            <Box gap={1}>
-              <Text bold>{t.orchestrator}</Text>
-              {model !== undefined && <Text dimColor>{modelName(model)}</Text>}
-            </Box>
-          )}
-          {paged.items.map(branch => {
-            const { runner } = branch
-            const lines = (
-              <Box mono flexShrink={0}>
-                <Text dimColor>{branch.lines}</Text>
-              </Box>
-            )
-            if (branch.row === 'lately') {
-              return (
-                <Box>
-                  {lines}
-                  <Box gap={1}>
-                    {bar(runner)}
-                    <Text dimColor wrap="truncate-end">
-                      {t.lately[branch.lately.action]} {branch.lately.path}
-                    </Text>
+          {place(
+            <Box flexDirection="column">
+              {hasRoot && (
+                <Box gap={1}>
+                  <Text bold>{t.orchestrator}</Text>
+                  {model !== undefined && <Text dimColor>{modelName(model)}</Text>}
+                </Box>
+              )}
+              {paged.items.map(branch => {
+                const { runner } = branch
+                const lines = (
+                  <Box mono flexShrink={0}>
+                    <Text dimColor>{branch.lines}</Text>
                   </Box>
-                </Box>
-              )
-            }
-            if (branch.row === 'empty') {
-              return (
-                <Box>
-                  {lines}
-                  <Text dimColor>{isActive(runner) ? t.noFiles : t.noFilesEnded}</Text>
-                </Box>
-              )
-            }
-            if (branch.row === 'file') {
-              const { file } = branch
-              return (
-                <Box justifyContent="space-between" gap={2}>
-                  <Box>
-                    {lines}
-                    {file.kind === 'read' ? (
-                      <Text dimColor wrap="truncate-end">
-                        {file.path}
-                      </Text>
-                    ) : (
+                )
+                if (branch.row === 'lately') {
+                  return (
+                    <Box>
+                      {lines}
+                      <Box gap={1}>
+                        {bar(runner)}
+                        <Text dimColor wrap="truncate-end">
+                          {t.lately[branch.lately.action]} {branch.lately.path}
+                        </Text>
+                      </Box>
+                    </Box>
+                  )
+                }
+                if (branch.row === 'empty') {
+                  return (
+                    <Box>
+                      {lines}
+                      <Text dimColor>{isActive(runner) ? t.noFiles : t.noFilesEnded}</Text>
+                    </Box>
+                  )
+                }
+                if (branch.row === 'file') {
+                  const { file } = branch
+                  return (
+                    <Box justifyContent="space-between" gap={2}>
+                      <Box>
+                        {lines}
+                        {file.kind === 'read' ? (
+                          <Text dimColor wrap="truncate-end">
+                            {file.path}
+                          </Text>
+                        ) : (
+                          <Button
+                            key={`file-${runner.id}-${file.path}`}
+                            plain
+                            onPress={() => show($, { open: runner.id, file: file.path })}
+                          >
+                            <Text color={shared.has(file.path) ? 'warning' : undefined}>
+                              {cut(file.path, Math.max(12, inner - 28))}
+                            </Text>
+                          </Button>
+                        )}
+                      </Box>
+                      <Box flexShrink={0}>
+                        <Text dimColor={file.kind === 'read'}>{changeText(t, file)}</Text>
+                      </Box>
+                    </Box>
+                  )
+                }
+                return (
+                  <Box justifyContent="space-between" gap={1}>
+                    <Box>
+                      {lines}
+                      <Text color={COLOR[runner.status]}>{t.status[runner.status].slice(0, 1)} </Text>
                       <Button
-                        key={`file-${runner.id}-${file.path}`}
+                        key={`unfold-${runner.id}`}
                         plain
-                        onPress={() => show($, { open: runner.id, file: file.path })}
-                      >
-                        <Text color={shared.has(file.path) ? 'warning' : undefined}>
-                          {cut(file.path, Math.max(12, e.props.bodyColumns - 28))}
+                        label={branch.isExpanded ? '▾' : '▸'}
+                        onPress={async () => {
+                          await update($, view, one => ({
+                            ...one,
+                            expanded: branch.isExpanded
+                              ? one.expanded.filter(id => id !== runner.id)
+                              : [...one.expanded, runner.id],
+                          }))
+                          await scan($, runner.id)
+                        }}
+                      />
+                      <Text> </Text>
+                      <Button key={`open-${runner.id}`} plain onPress={() => show($, { open: runner.id })}>
+                        <Text inverse={runner.id === shown.open}>
+                          {cut(`${runner.id} ${runner.title}`, titleColumns)}
                         </Text>
                       </Button>
-                    )}
+                    </Box>
+                    <Box gap={1} flexShrink={0}>
+                      {modelCell(runner)}
+                      {figures(t, runner, now)}
+                      <Box width={isTerminal ? stopColumns : undefined}>
+                        {runner.status === 'running' && (
+                          <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
+                        )}
+                      </Box>
+                    </Box>
                   </Box>
-                  <Box flexShrink={0}>
-                    <Text dimColor={file.kind === 'read'}>{changeText(t, file)}</Text>
-                  </Box>
-                </Box>
-              )
-            }
-            return (
-              <Box justifyContent="space-between" gap={1}>
-                <Box>
-                  {lines}
-                  <Text color={COLOR[runner.status]}>{t.status[runner.status].slice(0, 1)} </Text>
-                  <Button
-                    key={`unfold-${runner.id}`}
-                    plain
-                    label={branch.isExpanded ? '▾' : '▸'}
-                    onPress={async () => {
-                      await update($, view, one => ({
-                        ...one,
-                        expanded: branch.isExpanded
-                          ? one.expanded.filter(id => id !== runner.id)
-                          : [...one.expanded, runner.id],
-                      }))
-                      await scan($, runner.id)
-                    }}
-                  />
-                  <Text> </Text>
-                  <Button key={`open-${runner.id}`} plain onPress={() => show($, { open: runner.id })}>
-                    <Text inverse={runner.id === shown.open}>
-                      {cut(`${runner.id} ${runner.title}`, titleColumns)}
-                    </Text>
-                  </Button>
-                </Box>
-                <Box gap={1} flexShrink={0}>
-                  {modelCell(runner)}
-                  {figures(t, runner, now)}
-                  <Box width={isTerminal ? stopColumns : undefined}>
-                    {runner.status === 'running' && (
-                      <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
-                    )}
-                  </Box>
-                </Box>
-              </Box>
-            )
-          })}
-          {pager(paged, 'treePage')}
+                )
+              })}
+              {pager(paged, 'treePage')}
+            </Box>,
+          )}
         </Box>
       )
     }
 
     const paged = pageOf(inOrder(list), shown.page, fitting(list.length, room - 2, PAGE))
-    const titleColumns = Math.max(12, e.props.bodyColumns - stopColumns - barColumns - MODEL_COLUMNS - effortColumns - 29)
-    return (
+    const titleColumns = Math.max(12, inner - stopColumns - barColumns - MODEL_COLUMNS - effortColumns - 29)
+    return frame(
       <Box flexDirection="column">
         {head}
-        <Box flexDirection="column" rowGap={isTerminal ? 0 : 1}>
-          {paged.items.map(runner => (
-            <Box justifyContent="space-between" gap={1}>
-              <Box gap={1}>
-                <Text color={COLOR[runner.status]}>{t.status[runner.status].slice(0, 1)}</Text>
-                <Button
-                  key={`open-${runner.id}`}
-                  plain
-                  onPress={() => show($, { open: runner.id })}
-                >
-                  <Text inverse={runner.id === shown.open}>{cut(`${runner.id} ${runner.title}`, titleColumns)}</Text>
-                </Button>
-              </Box>
-              <Box gap={1} flexShrink={0}>
-                {modelCell(runner)}
-                {bar(runner)}
-                {figures(t, runner, now)}
-                <Box width={isTerminal ? stopColumns : undefined}>
-                  {runner.status === 'running' && (
-                    <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
-                  )}
+        {place(
+          <Box flexDirection="column" rowGap={isTerminal ? 0 : 1}>
+            {paged.items.map(runner => (
+              <Box justifyContent="space-between" gap={1}>
+                <Box gap={1}>
+                  <Text color={COLOR[runner.status]}>{t.status[runner.status].slice(0, 1)}</Text>
+                  <Button
+                    key={`open-${runner.id}`}
+                    plain
+                    onPress={() => show($, { open: runner.id })}
+                  >
+                    <Text inverse={runner.id === shown.open}>{cut(`${runner.id} ${runner.title}`, titleColumns)}</Text>
+                  </Button>
+                </Box>
+                <Box gap={1} flexShrink={0}>
+                  {modelCell(runner)}
+                  {bar(runner)}
+                  {figures(t, runner, now)}
+                  <Box width={isTerminal ? stopColumns : undefined}>
+                    {runner.status === 'running' && (
+                      <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
+                    )}
                 </Box>
               </Box>
             </Box>
           ))}
           {pager(paged, 'page')}
-        </Box>
+        </Box>,
+        )}
       </Box>
     )
   })

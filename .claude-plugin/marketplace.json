@@ -1,6 +1,6 @@
 {
   "name": "orchestrator-runners",
-  "description": "Run N Claude Code subagents in parallel from one command",
+  "description": "Hand your tasks to Claude Code subagents and watch them live",
   "owner": { "name": "emilioCode" },
   "plugins": [{ "name": "orchestrator-runners", "source": "./" }]
 }

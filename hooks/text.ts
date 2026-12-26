@@ -9,6 +9,7 @@ const en = {
     '/runners status       show every runner',
     '/runners panel        open the costs pane',
     '/runners stop [id]    stop one runner, or all of them',
+    '/runners auto <on|off> let Claude hand its work to subagents',
     '/runners lang <en|es> change the language',
   ].join('\n'),
   status: {
@@ -24,6 +25,7 @@ const en = {
     task: 'Say what the runners should do.',
     id: 'That is not a runner number.',
     language: 'The languages are en and es.',
+    auto: 'Say on or off.',
   },
   counts: (active: number, ended: number, failed: number) =>
     `${active} active · ${ended} ended${failed === 0 ? '' : ` · ${failed} failed`}`,
@@ -35,6 +37,7 @@ const en = {
   tree: 'Tree',
   list: 'List',
   orchestrator: 'Orchestrator',
+  thisSession: 'Session:',
   lately: { read: 'last read', wrote: 'last wrote' },
   noFiles: 'It has not touched any files yet.',
   noFilesEnded: 'It touched no files.',
@@ -43,7 +46,7 @@ const en = {
   diffFailed: 'Its changes cannot be read: the worktree may be gone.',
   conflict: (path: string, ids: number[], more: number) =>
     `Runners ${ids.join(', ')} changed the same file: ${path}${more === 0 ? '' : ` (and ${more} more)`}`,
-  none: 'No runners yet. Try /runners 3 <task>.',
+  none: 'No runners yet. Type your task.',
   stop: 'Stop',
   stopAll: 'Stop all',
   close: 'Close',
@@ -79,6 +82,8 @@ const en = {
   noLimits: 'Claude Code has reported no limits in this session.',
   runsOut: (limit: string, time: string) => `At this pace the ${limit} runs out in about ${time}`,
   language: 'Runners now speak English.',
+  autoOn: 'Automatic mode on: Claude hands its work to subagents.',
+  autoOff: 'Automatic mode off: Claude works as usual. The panel still lists its subagents.',
   panelOpened: 'Runners panel opened.',
   panelMissing: 'This app cannot show the panel. Use /runners status.',
   noBackground: 'This session cannot run subagents in the background.',
@@ -109,6 +114,7 @@ const es: Text = {
     '/runners status       muestra todos los runners',
     '/runners panel        abre el panel de costos',
     '/runners stop [id]    detiene un runner, o todos',
+    '/runners auto <on|off> que Claude reparta el trabajo en subagentes',
     '/runners lang <en|es> cambia el idioma',
   ].join('\n'),
   status: {
@@ -124,6 +130,7 @@ const es: Text = {
     task: 'Indica qué deben hacer los runners.',
     id: 'Ese no es un número de runner.',
     language: 'Los idiomas son en y es.',
+    auto: 'Indica on u off.',
   },
   counts: (active, ended, failed) =>
     `${active} ${active === 1 ? 'activo' : 'activos'} · ${ended} ${ended === 1 ? 'terminado' : 'terminados'}${failed === 0 ? '' : ` · ${failed} ${failed === 1 ? 'falló' : 'fallaron'}`}`,
@@ -135,6 +142,7 @@ const es: Text = {
   tree: 'Árbol',
   list: 'Lista',
   orchestrator: 'Orquestador',
+  thisSession: 'Sesión:',
   lately: { read: 'leyó', wrote: 'escribió' },
   noFiles: 'Todavía no ha tocado archivos.',
   noFilesEnded: 'No tocó archivos.',
@@ -143,7 +151,7 @@ const es: Text = {
   diffFailed: 'No se pueden leer sus cambios: quizá ya no exista el worktree.',
   conflict: (path, ids, more) =>
     `Los runners ${ids.join(', ')} cambiaron el mismo archivo: ${path}${more === 0 ? '' : ` (y ${more} más)`}`,
-  none: 'Todavía no hay runners. Prueba /runners 3 <tarea>.',
+  none: 'Todavía no hay runners. Escribe tu tarea.',
   stop: 'Detener',
   stopAll: 'Detener todos',
   close: 'Cerrar',
@@ -176,6 +184,8 @@ const es: Text = {
   noLimits: 'Claude Code no ha informado límites en esta sesión.',
   runsOut: (limit, time) => `A este ritmo, el ${limit} se agota en unos ${time}`,
   language: 'Los runners ahora hablan español.',
+  autoOn: 'Modo automático activado: Claude reparte su trabajo en subagentes.',
+  autoOff: 'Modo automático desactivado: Claude trabaja como siempre. El panel sigue listando sus subagentes.',
   panelOpened: 'Panel de runners abierto.',
   panelMissing: 'Esta app no puede mostrar el panel. Usa /runners status.',
   noBackground: 'Esta sesión no puede ejecutar subagentes en segundo plano.',
