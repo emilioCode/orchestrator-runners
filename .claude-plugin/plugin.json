@@ -1,6 +1,6 @@
 {
   "name": "orchestrator-runners",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Hand your tasks to subagents and watch their model, tokens, time and estimated cost live",
   "author": {
     "name": "emilioCode"
