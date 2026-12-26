@@ -585,3 +585,164 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) test
   expect(await ui.find({ type: 'Text', text: /^Orchestrator$/ })).toBe(undefined)
   await ui.unmount()
 })
+
+type Node = { type?: string; props?: Record<string, unknown>; children?: unknown }
+
+const childrenOf = (node: Node) =>
+  [node.children ?? node.props?.children].flat(9).filter((one): one is Node => typeof one === 'object' && one !== null)
+
+/** The rows the terminal takes for a drawing whose lines are all cut, never wrapped. */
+const rowsOf = (node: Node): number => {
+  if (node.type !== 'Box') return 1
+  const rows = childrenOf(node).map(rowsOf).filter(Boolean)
+  const gap = Number(node.props?.rowGap ?? 0) * Math.max(0, rows.length - 1)
+  const inner =
+    node.props?.flexDirection === 'column' ? rows.reduce((sum, one) => sum + one, gap) : Math.max(0, ...rows)
+  return inner + (node.props?.borderStyle ? 2 : 0)
+}
+
+const bordersOf = (node: Node): number =>
+  (node.props?.borderStyle ? 1 : 0) + childrenOf(node).reduce((sum, one) => sum + bordersOf(one), 0)
+
+/** The panel in a terminal of that many rows: what it takes, and what it shows. */
+const sized = async ($: Engine, bodyRows: number, bodyColumns = 100) => {
+  const ui = await $.ui.mount({
+    ...BAND,
+    surface: 'terminal',
+    props: { ...BAND.props, bodyColumns, scroll: { offset: 0, bodyRows } },
+  })
+  const drawn = (await ui.drawn()) as unknown as Node
+  const opens = (await ui.findAll({ type: 'Button' })).filter(one => one.key?.startsWith('open-'))
+  const found = {
+    rows: rowsOf(drawn),
+    borders: bordersOf(drawn),
+    runners: opens.length,
+    pager: (await ui.find({ key: 'next' })) !== undefined,
+    root: (await ui.find({ type: 'Text', text: /^Orchestrator$/ })) !== undefined,
+    title: (await ui.find({ type: 'Text', text: /^1 x/ }))?.text.length,
+  }
+  await ui.unmount()
+  return found
+}
+
+/** For each height: borders, rows drawn, runners shown, and whether the page buttons are. */
+const measured = async ($: Engine, heights: readonly number[]) => {
+  const all: [number, number, number, number, boolean][] = []
+  for (const bodyRows of heights) {
+    const one = await sized($, bodyRows)
+    all.push([bodyRows, one.borders, one.rows, one.runners, one.pager])
+  }
+  return all
+}
+
+test('a short terminal drops the inner border, then the outer one, to fit the list', async ($, on) => {
+  const seen = engine(on, { parts: 3 })
+  await launched($, seen, '3 tidy the code')
+  expect(await measured($, [36, 9, 8, 7, 6, 5, 4, 3])).toEqual([
+    [36, 2, 9, 3, false],
+    [9, 2, 9, 3, false],
+    [8, 1, 7, 3, false],
+    [7, 1, 7, 3, false],
+    [6, 0, 5, 3, false],
+    [5, 0, 5, 3, false],
+    [4, 0, 4, 1, true],
+    // Only the header and one runner fit: no row is left for the page buttons.
+    [3, 0, 3, 1, false],
+  ])
+})
+
+test('a short terminal drops the borders of the tree, and the orchestrator gives way last', async ($, on) => {
+  const seen = engine(on, { parts: 3 })
+  await launched($, seen, '3 tidy the code')
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await ui.press({ key: 'layout' })
+  await ui.unmount()
+  expect(await measured($, [36, 13, 11, 9, 8, 6, 4, 3])).toEqual([
+    [36, 2, 10, 3, false],
+    [13, 2, 10, 3, false],
+    [11, 2, 9, 3, false],
+    [9, 2, 9, 3, false],
+    [8, 1, 7, 3, false],
+    [6, 0, 5, 3, false],
+    [4, 0, 4, 1, true],
+    [3, 0, 3, 1, false],
+  ])
+  expect((await sized($, 36)).root).toBe(true)
+  expect((await sized($, 11)).root).toBe(false)
+})
+
+test('a short terminal drops the borders of the empty panel', async ($, on) => {
+  engine(on)
+  expect(await measured($, [36, 6, 5, 4, 3, 2])).toEqual([
+    [36, 2, 6, 0, false],
+    [6, 2, 6, 0, false],
+    [5, 1, 4, 0, false],
+    [4, 1, 4, 0, false],
+    [3, 0, 2, 0, false],
+    [2, 0, 2, 0, false],
+  ])
+})
+
+test('counts the page buttons among the rows', async ($, on) => {
+  const seen = engine(on, { parts: 7 })
+  await launched($, seen, '7 tidy the code')
+  expect(await measured($, [12, 11, 10, 9, 7])).toEqual([
+    [12, 2, 12, 5, true],
+    [11, 1, 10, 5, true],
+    [10, 1, 10, 5, true],
+    [9, 0, 8, 5, true],
+    [7, 0, 7, 4, true],
+  ])
+})
+
+test('counts the warnings and the name of the session among the rows', async ($, on) => {
+  const seen = engine(on, {
+    parts: 3,
+    git: { '/copies/copy-1': { diff: EDITED }, '/copies/copy-2': { diff: EDITED } },
+  })
+  on('tool.call', { tool: 'ListAgents' }, () => ({
+    result: { listing: 'This session is demo [abc123] — and no others' },
+  }))
+  await launched($, seen, '3 tidy the code')
+  // Opening a runner reads what it changed.
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await band.press({ key: 'open-1' })
+  await band.press({ key: 'open-2' })
+  expect((await $.command.run(run('status'))).text).toContain('same file')
+  await band.unmount()
+  expect(await measured($, [11, 10, 8, 6])).toEqual([
+    [11, 2, 11, 3, false],
+    [10, 1, 9, 3, false],
+    [8, 0, 7, 3, false],
+    [6, 0, 6, 1, true],
+  ])
+})
+
+test('never takes more rows than it has, down to the header and one runner', async ($, on) => {
+  const seen = engine(on, { parts: 7 })
+  await launched($, seen, '7 tidy the code')
+  for (const layout of ['list', 'tree']) {
+    for (let bodyRows = 3; bodyRows <= 20; bodyRows++) {
+      const { rows, runners } = await sized($, bodyRows)
+      expect({ layout, bodyRows, isWithin: rows <= bodyRows, hasRunner: runners > 0 }).toEqual({
+        layout,
+        bodyRows,
+        isWithin: true,
+        hasRunner: true,
+      })
+    }
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    await ui.press({ key: 'layout' })
+    await ui.unmount()
+  }
+})
+
+test('a border that goes leaves its columns to the titles', async ($, on) => {
+  const seen = engine(on, { parts: 3 })
+  await launched($, seen, '3 tidy the code')
+  seen.runners = seen.runners.map(one => ({ ...one, title: 'x'.repeat(90) }))
+  expect((await sized($, 36)).title).toBe(43)
+  expect((await sized($, 8)).title).toBe(47)
+  // Without either border the bars have room to be whole, two columns wider.
+  expect((await sized($, 6)).title).toBe(49)
+})
