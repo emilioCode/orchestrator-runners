@@ -71,6 +71,10 @@ Click a changed file to see its lines:
 
 ## 🔍 How it works
 
+### 📨 Sending tasks from another session
+
+The panel shows the name of its session. In another Claude Code session on the same computer, say something like "send this task to the session <name>". The message arrives here, and in automatic mode Claude hands it to subagents. `/rename` gives the session a name that does not change. A message from another session does not carry your permissions: this session may still ask you before acting.
+
 ### 🤖 Automatic mode
 
 - You type as usual. Claude is told to hand each task to subagents, with the context of your conversation, and to answer short questions itself. It is an instruction, not a lock: now and then Claude may do something itself.
@@ -126,7 +130,7 @@ The mod has no server, no telemetry and no network calls of its own. Everything 
 | 🖥️ **Programs** | Only `git`: `status`, `ls-files`, `rev-parse`, `diff` and `grep`, to find your last commit and read what each runner changed. Claude Code creates each runner's worktree and removes it if it has no changes |
 | 📤 **Sent to Claude to split the task** | Your task and the names of up to 400 files tracked by git, not their contents. With one runner there is no split and no such call |
 | 🤖 **Given to each runner** | Its part, your whole task, the titles of the other parts, the rules for working in its worktree, and how to report progress. From there it works as any Claude Code subagent: what it reads goes to Claude |
-| 🧰 **Tools** | It adds one, `progress`, which only the runners see and which only updates the panel. It calls one itself, `TaskStop`, when you stop a runner |
+| 🧰 **Tools** | It adds one, `progress`, which only the runners see and which only updates the panel. It calls two itself: `TaskStop` when you stop a runner, and `ListAgents` to read the name of your session |
 | 👀 **Hooks on `Read`, `Edit` and `Write`** | They note which file a runner used, to show it in the panel. They change neither the call nor its result |
 | 🛑 **Hook on `Bash` and `Monitor` permissions** | This is the command brake. It can only turn a runner's command into a question for you, or refuse it if the check itself fails; it never allows one. Besides the cases above, it asks about recursive permission changes, downloads piped into a shell, and commands that delete databases or cloud resources |
 | 🤖 **Hooks on the system prompt and on subagent start** | In automatic mode they add the instruction to delegate. Each subagent Claude starts is also asked to report its progress, and `git rev-parse` finds its folder and commit |

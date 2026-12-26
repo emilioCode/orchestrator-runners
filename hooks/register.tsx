@@ -28,6 +28,7 @@ import {
 } from './format'
 import { parse } from './parse'
 import { filled, PROGRESS_REQUEST, progressSpec, readProgress } from './progress'
+import { readSessionName } from './session'
 import { SPLIT_SCHEMA, readParts, runnerPrompt, splitPrompt } from './split'
 import type { Part } from './split'
 import { textFor } from './text'
@@ -61,6 +62,8 @@ const shownAt = atom({ plugin: 'orchestrator-runners', key: 'now' } as const, 0)
 const language = atom({ plugin: 'orchestrator-runners', key: 'language' } as const, 'en')
 
 const auto = atom({ plugin: 'orchestrator-runners', key: 'auto' } as const, true)
+
+const sessionName = atom({ plugin: 'orchestrator-runners', key: 'sessionName' } as const, '')
 
 const layout = atom(
   { plugin: 'orchestrator-runners', key: 'layout' } as const,
@@ -161,6 +164,14 @@ const refresh = async ($: EngineInterface) => {
     }),
   )
   await update($, shownAt, () => now)
+}
+
+/** Reads the session's name, which Claude Code gives or `/rename` changes. */
+const naming = async ($: EngineInterface) => {
+  const answer = await $.tool.call({ tool: 'ListAgents' })
+  if (answer.deny !== undefined || answer.isError) return
+  const name = readSessionName(answer.result.listing)
+  if (name !== undefined) await update($, sessionName, () => name)
 }
 
 // Without the lock, the runner's own git commands never wait for these.
@@ -507,6 +518,7 @@ export const register: Register = (on, options) => {
     })
     await $.tool.register(progressSpec)
     void refresh($).catch(() => {})
+    void naming($).catch(() => {})
     // A reload drops the timer while the runners go on.
     if ((await read($, runners)).some(isActive)) watch($)
     return next(e)
@@ -518,6 +530,7 @@ export const register: Register = (on, options) => {
     if (e.source === 'clear') {
       await recall($)
       void refresh($).catch(() => {})
+      void naming($).catch(() => {})
     }
     return result
   })
@@ -530,16 +543,20 @@ export const register: Register = (on, options) => {
         return { text: t.help }
       case 'error':
         return { text: `${t.usage[command.error]}\n\n${t.help}` }
-      case 'status':
+      case 'status': {
         await refresh($)
+        await naming($).catch(() => {})
+        const name = await read($, sessionName)
         return {
           text: [
+            name !== '' && `${t.thisSession} ${name}`,
             statusText(t, await read($, runners), await $.clock.now()),
             await conflictText($, t),
           ]
             .filter(Boolean)
             .join('\n\n'),
         }
+      }
       case 'panel': {
         await update($, view, one => ({ ...one, open: undefined, file: undefined }))
         const { isPlaced } = await openPanel($)
@@ -559,6 +576,12 @@ export const register: Register = (on, options) => {
           text: await launch($, command.count, command.task, max),
         }
     }
+  })
+
+  on('command.run', { command: 'rename' }, async ($, e, next) => {
+    const result = await next(e)
+    await naming($).catch(() => {})
+    return result
   })
 
   // In automatic mode Claude is told to hand its work to subagents.
@@ -601,6 +624,8 @@ export const register: Register = (on, options) => {
     const result = await next(e)
     if (!e.agentId) {
       void refresh($).catch(() => {})
+      // The name is set from the first messages, so it is read after each turn.
+      await naming($).catch(() => {})
       return result
     }
     const runner = (await read($, runners)).find(one => one.agentId === e.agentId)
@@ -696,6 +721,18 @@ export const register: Register = (on, options) => {
         <Text bold={chosen === 'es'} dimColor={chosen !== 'es'}>ES</Text>
       </Button>
     )
+    const name = await read($, sessionName)
+    const nameRows = name === '' ? 0 : 1
+    const nameLine = name !== '' && (
+      <Box gap={1}>
+        <Box flexShrink={0}>
+          <Text dimColor>{t.thisSession}</Text>
+        </Box>
+        <Text bold color={BLUE} wrap="truncate-end">
+          {name}
+        </Text>
+      </Box>
+    )
     const list = await read($, runners)
     const now = await read($, shownAt)
     const isTree = (await read($, layout)) === 'tree'
@@ -721,6 +758,7 @@ export const register: Register = (on, options) => {
     if (list.length === 0) {
       return frame(
         <Box flexDirection="column">
+          {nameLine}
           <Box justifyContent="space-between" gap={2}>
             <Text dimColor wrap="truncate-end">
               {[usd !== undefined && t.session(dollars(t, usd)), limitText].filter(Boolean).join(' · ')}
@@ -799,6 +837,7 @@ export const register: Register = (on, options) => {
       paceText && summary.length + paceText.length + t.costs.length + 9 <= width
     const head = (
       <Box flexDirection="column">
+        {nameLine}
         <Box justifyContent="space-between" gap={2}>
           <Text bold wrap="truncate-end">
             {t.counts(sum.active, sum.ended, sum.failed)}
@@ -823,7 +862,7 @@ export const register: Register = (on, options) => {
       </Box>
     )
     // Not `maxRows`: Claude Code may draw a row of its own in the band.
-    const room = isTerminal ? e.props.scroll.bodyRows - 2 * FRAME_ROWS - warnings.length : 40
+    const room = isTerminal ? e.props.scroll.bodyRows - 2 * FRAME_ROWS - nameRows - warnings.length : 40
     // Every row keeps the width of its button, so that the columns line up.
     const stopColumns = sum.active > 0 ? t.stop.length + 4 : 0
     const barColumns = isTerminal && inner < 100 ? 6 : BAR_COLUMNS

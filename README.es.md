@@ -71,6 +71,10 @@ Haz clic en un archivo cambiado para ver sus líneas:
 
 ## 🔍 Cómo funciona
 
+### 📨 Enviar tareas desde otra sesión
+
+El panel muestra el nombre de su sesión. En otra sesión de Claude Code del mismo equipo, di algo como "envía esta tarea a la sesión <nombre>". El mensaje llega aquí y, en modo automático, Claude lo reparte en subagentes. Con `/rename` le das un nombre que no cambia. Un mensaje de otra sesión no trae tus permisos: esta sesión puede preguntarte antes de actuar.
+
 ### 🤖 Modo automático
 
 - Escribes como siempre. Claude recibe la instrucción de delegar cada tarea en subagentes, con el contexto de la conversación, y de responder él mismo las preguntas cortas. Es una instrucción, no un bloqueo: alguna vez puede hacer algo él mismo.
@@ -126,7 +130,7 @@ El mod no tiene servidor, ni telemetría, ni conexiones de red propias. Todo pas
 | 🖥️ **Programas** | Solo `git`: `status`, `ls-files`, `rev-parse`, `diff` y `grep`, para saber cuál es tu último commit y leer qué cambió cada runner. Claude Code crea el worktree de cada runner y lo elimina si no tiene cambios |
 | 📤 **Lo que se envía a Claude para dividir la tarea** | Tu tarea y los nombres de hasta 400 archivos registrados en git, no su contenido. Con un solo runner no hay división ni esa llamada |
 | 🤖 **Lo que recibe cada runner** | Su parte, tu tarea completa, los títulos de las otras partes, las reglas para trabajar en su worktree y cómo avisar de su progreso. Desde ahí trabaja como cualquier subagente de Claude Code: lo que lee va a Claude |
-| 🧰 **Herramientas** | Agrega una, `progress`, que solo ven los runners y solo actualiza el panel. Usa una por su cuenta, `TaskStop`, cuando detienes un runner |
+| 🧰 **Herramientas** | Agrega una, `progress`, que solo ven los runners y solo actualiza el panel. Usa una por su cuenta, `TaskStop`, cuando detienes un runner. También llama a `ListAgents` para leer el nombre de tu sesión |
 | 👀 **Hooks en `Read`, `Edit` y `Write`** | Anotan qué archivo usó un runner, para mostrarlo en el panel. No cambian ni la llamada ni su resultado |
 | 🛑 **Hook en los permisos de `Bash` y `Monitor`** | Es el freno de comandos. Solo puede convertir el comando de un runner en una pregunta para ti, o rechazarlo si falla la propia comprobación; nunca permite uno. Además de los casos de arriba, pregunta por cambios de permisos recursivos, descargas que pasan directo a una consola y comandos que borran bases de datos o recursos en la nube |
 | 🤖 **Hooks en el prompt de sistema y al arrancar un subagente** | En modo automático añaden la instrucción de delegar. A cada subagente que Claude lanza se le pide además que informe su progreso, y `git rev-parse` encuentra su carpeta y su commit |
