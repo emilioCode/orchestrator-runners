@@ -1,6 +1,10 @@
 # orchestrator-runners
 
-**English** · [Español](README.es.md)
+![orchestrator-runners: one node that branches into three runners](docs/banner.png)
+
+[![Release](https://img.shields.io/github/v/release/emilioCode/orchestrator-runners?color=4a9eff&label=release)](https://github.com/emilioCode/orchestrator-runners/releases) [![CI](https://github.com/emilioCode/orchestrator-runners/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/emilioCode/orchestrator-runners/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-50c98a)](LICENSE) [![Claude Code mod](https://img.shields.io/badge/Claude_Code-mod-d97757)](https://claude.com/claude-code)
+
+🌐 **English** · [Español](README.es.md)
 
 A Claude Code mod that splits a task between several subagents ("runners"), launches them in parallel, and shows their tokens, time, estimated cost and files live.
 
@@ -8,7 +12,18 @@ A Claude Code mod that splits a task between several subagents ("runners"), laun
 
 *A real session, sped up; the path and the limit percentages are sample values.*
 
-## Install
+## ✨ Highlights
+
+| Feature | What you get |
+| --- | --- |
+| 🚀 **Parallel runners** | One command splits the task and launches a runner for each part |
+| 📊 **Live progress** | A progress bar, model, effort, tokens, time and cost for each runner |
+| 📂 **Files and changes** | Click a runner to see its files, and a file to see its lines |
+| 🌿 **Isolated work** | Each runner has its own git worktree; nothing is merged for you |
+| 💰 **Costs and limits** | Session cost, token burn, and your 5-hour and 7-day limits |
+| 🛑 **Command brake** | Claude Code asks you before a runner's dangerous command |
+
+## 📦 Install
 
 In Claude Code:
 
@@ -18,17 +33,31 @@ In Claude Code:
 
 Tested with Claude Code 2.1.358 in a terminal. Runners need a git repository with at least one commit.
 
-## Commands
+## ⌨️ Commands
 
 | Command | What it does |
 | --- | --- |
-| `/runners 3 <task>` | Splits the task into up to 3 parts and launches one runner for each |
-| `/runners status` | Shows status, model, tokens, time and estimated cost |
-| `/runners panel` | Opens the costs pane |
-| `/runners stop [id]` | Stops one runner, or all of them |
-| `/runners lang <en\|es>` | Changes the language |
+| 🚀 `/runners 3 <task>` | Splits the task into up to 3 parts and launches one runner for each |
+| 📋 `/runners status` | Shows status, model, tokens, time and estimated cost |
+| 💰 `/runners panel` | Opens the costs pane |
+| ⏹️ `/runners stop [id]` | Stops one runner, or all of them |
+| 🌐 `/runners lang <en\|es>` | Changes the language |
 
-## A runner's files
+### Keys and buttons
+
+The keys work while the panel or pane has the focus.
+
+| Key | Button | What it does |
+| --- | --- | --- |
+| `v` | **Tree** / **List** | Switches between the two views; your choice is remembered |
+| `c` | **Costs** | Opens the costs pane |
+| `p` `n` | **Previous** / **Next** | Changes page when there are many runners |
+| `b` | **Back** | Goes back from a file to its runner |
+| `x` | **Close** | Closes the pane |
+| | `[-]` | Folds the panel |
+| | `EN \| ES` | Changes the language |
+
+## 📂 A runner's files
 
 ![A runner opened in its own pane, beside the list](docs/files-en.png)
 
@@ -38,28 +67,62 @@ Click a changed file to see its lines:
 
 *The path and the limit percentages are sample values. In the pane, a file that another runner also changed shows in yellow.*
 
-## How it works
+## 🔍 How it works
 
-- The main panel is always above the prompt, even before you launch anything. It sums up the runners, their tokens, time and cost, and your usage limits (5 hours and 7 days). `[-]` folds it.
-- It lists up to five runners a page, fewer in a short terminal, with **Previous** and **Next** buttons (keys `p` and `n` while the panel has the focus). Failures of the latest launch come first, then the runners at work, then the ended ones. Blue is working, green is done and red is a failure.
+### 📊 The panel
+
+🔵 working · 🟢 done · 🔴 failed
+
+- It is always above the prompt, even before you launch anything. It sums up the runners, their tokens, time and cost, and your usage limits (5 hours and 7 days).
+- It lists up to five runners a page, fewer in a short terminal. Failures of the latest launch come first, then the runners at work, then the ended ones.
 - The **progress bar** counts steps, not time: each runner plans its own steps and reports each one it finishes, through a small tool hidden from your main conversation. A part that is one long file may fill its bar all at once, and a runner that reports nothing shows an empty bar until it ends. The reports use a few extra tokens.
-- Each runner shows its model and effort (`low`, `med`, `high`, `xhigh`, `max`). The effort is the one its latest request carried, so it shows a few seconds after the start, and stays empty on a model that takes none.
-- Click a runner to open it in a pane of its own: beside the conversation in a wide terminal, above the list in a narrow one. It shows its steps, its recent token burn and the files it read, edited, created and deleted, with lines added and removed. Click a changed file to see its lines, added in green and removed in red, updated while the runner works; `b` goes back and `x` closes the pane. Changes come from git, so they include those made by shell commands; reads are only those made with the `Read` tool.
-- **Tree** (key `v`) shows the runners as branches of the orchestrator, with the file each one last read or wrote. `▸` unfolds a runner's files there. **List** goes back, and your choice is remembered.
-- If two runners change the same file, the panel and `status` warn you before you merge their work.
+- Each runner shows its **model and effort** (`low`, `med`, `high`, `xhigh`, `max`). The effort is the one its latest request carried, so it shows a few seconds after the start, and stays empty on a model that takes none.
+- **Tree** shows the runners as branches of the orchestrator, with the file each one last read or wrote. `▸` unfolds a runner's files there.
+
+### 🖱️ A runner's pane
+
+- Click a runner to open it: beside the conversation in a wide terminal, above the list in a narrow one.
+- It shows the runner's steps, its recent token burn and the files it read, edited, created and deleted, with lines added and removed.
+- Click a changed file to see its lines, added in green and removed in red, updated while the runner works.
+- Changes come from git, so they include those made by shell commands; reads are only those made with the `Read` tool.
+
+### 🌿 Your code
+
 - Each runner works in its own git worktree, starting from your **last commit**: uncommitted changes are not included.
 - The mod never commits or merges anything into your branch. A worktree with changes is kept and `status` shows its path; one without changes is removed.
+- ⚠️ If two runners change the same file, the panel and `status` warn you before you merge their work.
 - Worktrees are created in `.claude/worktrees/`. Add that path to your `.gitignore`.
-- **Costs** (key `c`) opens a pane with the session cost, the **token burn** of the last 5 minutes, and when each limit resets. The panel warns you when the current pace would use up a limit before it resets. These are Claude Code's estimates, not your bill, and limits appear only when Claude Code reports them.
-- Texts are in English by default. Switch to Spanish with `EN | ES` in the panel or `/runners lang es`; the choice is remembered.
-- Up to 10 runners work at once. Change it with the `maxRunners` option (1 to 32).
-- **Command brake:** when a runner wants to run a shell command that deletes files for good, discards git work, publishes, runs as administrator or acts on the system, Claude Code asks you first and says which runner it is, even if you had allowed `Bash`. Folders a build makes again, such as `node_modules` or `dist`, do not ask. It catches what an agent plainly writes; it is not a security barrier, and a disguised command or a script file can get past it. Turn it off with the `brake` option.
-- Runners inherit your session's permissions and use your account's tokens. Splitting the task takes one extra call to Sonnet, or two if the first split leaves work out.
+
+### 💰 Costs and limits
+
+- **Costs** shows the session cost, the **token burn** of the last 5 minutes, and when each limit resets.
+- The panel warns you when the current pace would use up a limit before it resets.
+- These are Claude Code's estimates, not your bill, and limits appear only when Claude Code reports them.
+- Runners use your account's tokens. Splitting the task takes one extra call to Sonnet, or two if the first split leaves work out.
+
+### 🛑 Command brake
+
+- Claude Code asks you first, and says which runner it is, when a runner wants to run a shell command that deletes files for good, discards git work, publishes, runs as administrator or acts on the system, even if you had allowed `Bash`.
+- Folders a build makes again, such as `node_modules` or `dist`, do not ask.
+- It catches what an agent plainly writes; **it is not a security barrier**, and a disguised command or a script file can get past it.
+- Runners inherit your session's permissions.
+
+## ⚙️ Options
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `maxRunners` | `10` | How many runners may work at once (1 to 32) |
+| `brake` | on | Asks before a runner's dangerous commands |
+
+Texts are in English by default. Switch to Spanish in the panel or with `/runners lang es`; the choice is remembered.
+
+## 💡 Good to know
+
 - While a runner asks for permission, the panel's keys do not respond until you answer.
 - In a short terminal (28 rows in our test), an open pane leaves no room for the list, and Claude Code hides it. At 44 rows both fit.
 - Not yet tested in the desktop app.
 
-## Development
+## 🛠️ Development
 
 ```sh
 claude --plugin-dir .        # try the mod in a session
@@ -67,10 +130,10 @@ claude plugin validate . --strict
 claude plugin test .
 ```
 
-## Contributing
+## 🤝 Contributing
 
 `main` is protected: every change goes through a pull request. Commits follow [Conventional Commits](https://www.conventionalcommits.org), in English.
 
-## License
+## 📄 License
 
 [MIT](LICENSE)
