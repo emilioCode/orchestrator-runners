@@ -100,7 +100,7 @@ const fitting = (count: number, room: number, most: number) =>
 const PACE_COLUMNS = 8
 const BAR_COLUMNS = 8
 const PANE = 'orchestrator-runners'
-/** The panel's frame takes a row above and below, and two columns on each side. */
+/** Each frame, the panel's and the runners', takes a row above and below, and two columns on each side. */
 const FRAME_ROWS = 2
 const FRAME_COLUMNS = 4
 /** Opens the pane; first of all, as the engine seats at any width only what a press asks. */
@@ -680,6 +680,13 @@ export const register: Register = (on, options) => {
         {content}
       </Box>
     )
+    /** Where the runners go, framed within the panel. */
+    const place = (content: RenderChildren) => (
+      <Box flexDirection="column" borderStyle="round" borderColor={BLUE} paddingX={1}>
+        {content}
+      </Box>
+    )
+    const inner = width - FRAME_COLUMNS
     const chosen = await read($, language)
     const t = textFor(chosen)
     const languageSwitch = (
@@ -715,18 +722,20 @@ export const register: Register = (on, options) => {
       return frame(
         <Box flexDirection="column">
           <Box justifyContent="space-between" gap={2}>
-            <Text bold wrap="truncate-end">
-              {t.none}
-            </Text>
-            <Box flexShrink={0}>{languageSwitch}</Box>
-          </Box>
-          <Box justifyContent="space-between" gap={2}>
             <Text dimColor wrap="truncate-end">
               {[usd !== undefined && t.session(dollars(t, usd)), limitText].filter(Boolean).join(' · ')}
             </Text>
-            <Box flexShrink={0}>{costs}</Box>
+            <Box gap={1} flexShrink={0}>
+              {costs}
+              {languageSwitch}
+            </Box>
           </Box>
-        </Box>
+          {place(
+            <Text bold wrap="truncate-end">
+              {t.none}
+            </Text>,
+          )}
+        </Box>,
       )
     }
 
@@ -814,10 +823,10 @@ export const register: Register = (on, options) => {
       </Box>
     )
     // Not `maxRows`: Claude Code may draw a row of its own in the band.
-    const room = isTerminal ? e.props.scroll.bodyRows - FRAME_ROWS - warnings.length : 40
+    const room = isTerminal ? e.props.scroll.bodyRows - 2 * FRAME_ROWS - warnings.length : 40
     // Every row keeps the width of its button, so that the columns line up.
     const stopColumns = sum.active > 0 ? t.stop.length + 4 : 0
-    const barColumns = isTerminal && width < 100 ? 6 : BAR_COLUMNS
+    const barColumns = isTerminal && inner < 100 ? 6 : BAR_COLUMNS
     const bar = (runner: Runner) => (
       <Box mono flexShrink={0}>
         <Text color={COLOR[runner.status]}>{'█'.repeat(filled(runner, barColumns))}</Text>
@@ -833,147 +842,153 @@ export const register: Register = (on, options) => {
         shown.treePage,
         fitting(rows.length, room - (hasRoot ? 3 : 2), 10),
       )
-      const titleColumns = Math.max(12, width - stopColumns - MODEL_COLUMNS - effortColumns - 31)
+      const titleColumns = Math.max(12, inner - stopColumns - MODEL_COLUMNS - effortColumns - 31)
       return frame(
         <Box flexDirection="column">
           {head}
-          {hasRoot && (
-            <Box gap={1}>
-              <Text bold>{t.orchestrator}</Text>
-              {model !== undefined && <Text dimColor>{modelName(model)}</Text>}
-            </Box>
-          )}
-          {paged.items.map(branch => {
-            const { runner } = branch
-            const lines = (
-              <Box mono flexShrink={0}>
-                <Text dimColor>{branch.lines}</Text>
-              </Box>
-            )
-            if (branch.row === 'lately') {
-              return (
-                <Box>
-                  {lines}
-                  <Box gap={1}>
-                    {bar(runner)}
-                    <Text dimColor wrap="truncate-end">
-                      {t.lately[branch.lately.action]} {branch.lately.path}
-                    </Text>
+          {place(
+            <Box flexDirection="column">
+              {hasRoot && (
+                <Box gap={1}>
+                  <Text bold>{t.orchestrator}</Text>
+                  {model !== undefined && <Text dimColor>{modelName(model)}</Text>}
+                </Box>
+              )}
+              {paged.items.map(branch => {
+                const { runner } = branch
+                const lines = (
+                  <Box mono flexShrink={0}>
+                    <Text dimColor>{branch.lines}</Text>
                   </Box>
-                </Box>
-              )
-            }
-            if (branch.row === 'empty') {
-              return (
-                <Box>
-                  {lines}
-                  <Text dimColor>{isActive(runner) ? t.noFiles : t.noFilesEnded}</Text>
-                </Box>
-              )
-            }
-            if (branch.row === 'file') {
-              const { file } = branch
-              return (
-                <Box justifyContent="space-between" gap={2}>
-                  <Box>
-                    {lines}
-                    {file.kind === 'read' ? (
-                      <Text dimColor wrap="truncate-end">
-                        {file.path}
-                      </Text>
-                    ) : (
+                )
+                if (branch.row === 'lately') {
+                  return (
+                    <Box>
+                      {lines}
+                      <Box gap={1}>
+                        {bar(runner)}
+                        <Text dimColor wrap="truncate-end">
+                          {t.lately[branch.lately.action]} {branch.lately.path}
+                        </Text>
+                      </Box>
+                    </Box>
+                  )
+                }
+                if (branch.row === 'empty') {
+                  return (
+                    <Box>
+                      {lines}
+                      <Text dimColor>{isActive(runner) ? t.noFiles : t.noFilesEnded}</Text>
+                    </Box>
+                  )
+                }
+                if (branch.row === 'file') {
+                  const { file } = branch
+                  return (
+                    <Box justifyContent="space-between" gap={2}>
+                      <Box>
+                        {lines}
+                        {file.kind === 'read' ? (
+                          <Text dimColor wrap="truncate-end">
+                            {file.path}
+                          </Text>
+                        ) : (
+                          <Button
+                            key={`file-${runner.id}-${file.path}`}
+                            plain
+                            onPress={() => show($, { open: runner.id, file: file.path })}
+                          >
+                            <Text color={shared.has(file.path) ? 'warning' : undefined}>
+                              {cut(file.path, Math.max(12, inner - 28))}
+                            </Text>
+                          </Button>
+                        )}
+                      </Box>
+                      <Box flexShrink={0}>
+                        <Text dimColor={file.kind === 'read'}>{changeText(t, file)}</Text>
+                      </Box>
+                    </Box>
+                  )
+                }
+                return (
+                  <Box justifyContent="space-between" gap={1}>
+                    <Box>
+                      {lines}
+                      <Text color={COLOR[runner.status]}>{t.status[runner.status].slice(0, 1)} </Text>
                       <Button
-                        key={`file-${runner.id}-${file.path}`}
+                        key={`unfold-${runner.id}`}
                         plain
-                        onPress={() => show($, { open: runner.id, file: file.path })}
-                      >
-                        <Text color={shared.has(file.path) ? 'warning' : undefined}>
-                          {cut(file.path, Math.max(12, width - 28))}
+                        label={branch.isExpanded ? '▾' : '▸'}
+                        onPress={async () => {
+                          await update($, view, one => ({
+                            ...one,
+                            expanded: branch.isExpanded
+                              ? one.expanded.filter(id => id !== runner.id)
+                              : [...one.expanded, runner.id],
+                          }))
+                          await scan($, runner.id)
+                        }}
+                      />
+                      <Text> </Text>
+                      <Button key={`open-${runner.id}`} plain onPress={() => show($, { open: runner.id })}>
+                        <Text inverse={runner.id === shown.open}>
+                          {cut(`${runner.id} ${runner.title}`, titleColumns)}
                         </Text>
                       </Button>
-                    )}
+                    </Box>
+                    <Box gap={1} flexShrink={0}>
+                      {modelCell(runner)}
+                      {figures(t, runner, now)}
+                      <Box width={isTerminal ? stopColumns : undefined}>
+                        {runner.status === 'running' && (
+                          <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
+                        )}
+                      </Box>
+                    </Box>
                   </Box>
-                  <Box flexShrink={0}>
-                    <Text dimColor={file.kind === 'read'}>{changeText(t, file)}</Text>
-                  </Box>
-                </Box>
-              )
-            }
-            return (
-              <Box justifyContent="space-between" gap={1}>
-                <Box>
-                  {lines}
-                  <Text color={COLOR[runner.status]}>{t.status[runner.status].slice(0, 1)} </Text>
-                  <Button
-                    key={`unfold-${runner.id}`}
-                    plain
-                    label={branch.isExpanded ? '▾' : '▸'}
-                    onPress={async () => {
-                      await update($, view, one => ({
-                        ...one,
-                        expanded: branch.isExpanded
-                          ? one.expanded.filter(id => id !== runner.id)
-                          : [...one.expanded, runner.id],
-                      }))
-                      await scan($, runner.id)
-                    }}
-                  />
-                  <Text> </Text>
-                  <Button key={`open-${runner.id}`} plain onPress={() => show($, { open: runner.id })}>
-                    <Text inverse={runner.id === shown.open}>
-                      {cut(`${runner.id} ${runner.title}`, titleColumns)}
-                    </Text>
-                  </Button>
-                </Box>
-                <Box gap={1} flexShrink={0}>
-                  {modelCell(runner)}
-                  {figures(t, runner, now)}
-                  <Box width={isTerminal ? stopColumns : undefined}>
-                    {runner.status === 'running' && (
-                      <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
-                    )}
-                  </Box>
-                </Box>
-              </Box>
-            )
-          })}
-          {pager(paged, 'treePage')}
+                )
+              })}
+              {pager(paged, 'treePage')}
+            </Box>,
+          )}
         </Box>
       )
     }
 
     const paged = pageOf(inOrder(list), shown.page, fitting(list.length, room - 2, PAGE))
-    const titleColumns = Math.max(12, width - stopColumns - barColumns - MODEL_COLUMNS - effortColumns - 29)
+    const titleColumns = Math.max(12, inner - stopColumns - barColumns - MODEL_COLUMNS - effortColumns - 29)
     return frame(
       <Box flexDirection="column">
         {head}
-        <Box flexDirection="column" rowGap={isTerminal ? 0 : 1}>
-          {paged.items.map(runner => (
-            <Box justifyContent="space-between" gap={1}>
-              <Box gap={1}>
-                <Text color={COLOR[runner.status]}>{t.status[runner.status].slice(0, 1)}</Text>
-                <Button
-                  key={`open-${runner.id}`}
-                  plain
-                  onPress={() => show($, { open: runner.id })}
-                >
-                  <Text inverse={runner.id === shown.open}>{cut(`${runner.id} ${runner.title}`, titleColumns)}</Text>
-                </Button>
-              </Box>
-              <Box gap={1} flexShrink={0}>
-                {modelCell(runner)}
-                {bar(runner)}
-                {figures(t, runner, now)}
-                <Box width={isTerminal ? stopColumns : undefined}>
-                  {runner.status === 'running' && (
-                    <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
-                  )}
+        {place(
+          <Box flexDirection="column" rowGap={isTerminal ? 0 : 1}>
+            {paged.items.map(runner => (
+              <Box justifyContent="space-between" gap={1}>
+                <Box gap={1}>
+                  <Text color={COLOR[runner.status]}>{t.status[runner.status].slice(0, 1)}</Text>
+                  <Button
+                    key={`open-${runner.id}`}
+                    plain
+                    onPress={() => show($, { open: runner.id })}
+                  >
+                    <Text inverse={runner.id === shown.open}>{cut(`${runner.id} ${runner.title}`, titleColumns)}</Text>
+                  </Button>
+                </Box>
+                <Box gap={1} flexShrink={0}>
+                  {modelCell(runner)}
+                  {bar(runner)}
+                  {figures(t, runner, now)}
+                  <Box width={isTerminal ? stopColumns : undefined}>
+                    {runner.status === 'running' && (
+                      <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
+                    )}
                 </Box>
               </Box>
             </Box>
           ))}
           {pager(paged, 'page')}
-        </Box>
+        </Box>,
+        )}
       </Box>
     )
   })
