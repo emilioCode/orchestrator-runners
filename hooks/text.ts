@@ -1,3 +1,4 @@
+import type { Danger } from './brake'
 import type { Language, RunnerStatus } from '../types'
 
 const en = {
@@ -48,6 +49,19 @@ const en = {
   close: 'Close',
   costs: 'Costs',
   effort: (level: string | number) => `effort ${level}`,
+  dangers: {
+    deletes: 'deletes files for good',
+    discards: 'discards changes or history in git',
+    publishes: 'publishes outside this computer',
+    elevates: 'runs as administrator',
+    permissions: 'changes permissions of a whole folder',
+    downloads: 'runs a script straight from the internet',
+    system: 'acts on the system or its processes',
+    remote: 'changes or deletes something remote',
+    database: 'deletes data from a database',
+  } as Record<Danger, string>,
+  brake: (id: number, title: string, danger: string) =>
+    `Runner ${id} (${title}) wants to run a command that ${danger}`,
   progress: 'Progress',
   burn: 'Burn',
   burnWindow: 'last 5 min',
@@ -135,6 +149,18 @@ const es: Text = {
   close: 'Cerrar',
   costs: 'Costos',
   effort: (level: string | number) => `effort ${level}`,
+  dangers: {
+    deletes: 'borra archivos de forma definitiva',
+    discards: 'descarta cambios o historial de git',
+    publishes: 'publica fuera de este equipo',
+    elevates: 'se ejecuta como administrador',
+    permissions: 'cambia los permisos de una carpeta entera',
+    downloads: 'ejecuta un script directamente de internet',
+    system: 'actúa sobre el sistema o sus procesos',
+    remote: 'cambia o borra algo remoto',
+    database: 'borra datos de una base de datos',
+  },
+  brake: (id, title, danger) => `El runner ${id} (${title}) quiere ejecutar un comando que ${danger}`,
   progress: 'Progreso',
   burn: 'Quemado',
   burnWindow: 'últimos 5 min',

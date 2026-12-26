@@ -487,6 +487,30 @@ test('a runner reports its steps, and the bars show them', async ($, on) => {
   await ui.unmount()
 })
 
+test('a dangerous command of a runner waits for the person', async ($, on) => {
+  const seen = engine(on)
+  on('tool.check', () => ({ decision: 'allow' }))
+  await launched($, seen, '2 tidy the code')
+  const check = (command: string, agentId?: string) =>
+    $.tool.check({ tool: 'Bash', input: { command }, agentId } as never)
+  expect(await check('rm -rf src', 'agent-2')).toMatchObject({
+    decision: 'ask',
+    reason: 'Runner 2 (Part 2) wants to run a command that deletes files for good',
+  })
+  expect((await check('npm test', 'agent-2')).decision).toBe('allow')
+  // The person's own conversation, and agents of other origin, are not the mod's.
+  expect((await check('rm -rf src')).decision).toBe('allow')
+  expect((await check('rm -rf src', 'other')).decision).toBe('allow')
+})
+
+test('the brake can be turned off', { options: { brake: false } }, async ($, on) => {
+  const seen = engine(on)
+  on('tool.check', () => ({ decision: 'allow' }))
+  await launched($, seen, '2 tidy the code')
+  const verdict = await $.tool.check({ tool: 'Bash', input: { command: 'rm -rf src' }, agentId: 'agent-2' } as never)
+  expect(verdict.decision).toBe('allow')
+})
+
 test('warns when two runners change the same file', async ($, on) => {
   const seen = engine(on, {
     git: { '/copies/copy-1': { diff: EDITED }, '/copies/copy-2': { diff: EDITED } },
