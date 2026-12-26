@@ -6,7 +6,7 @@
 
 🌐 **English** · [Español](README.es.md)
 
-A Claude Code mod that splits a task between several subagents ("runners"), launches them in parallel, and shows their tokens, time, estimated cost and files live.
+A Claude Code mod that has Claude hand your tasks to subagents ("runners"), or splits one between several in parallel, and shows their tokens, time, estimated cost and files live.
 
 ![Launching three runners, opening one beside the list, and seeing the changes of one of its files](docs/demo-en.gif)
 
@@ -20,9 +20,9 @@ A Claude Code mod that splits a task between several subagents ("runners"), laun
 | 🚀 **Parallel runners** | One command splits the task and launches a runner for each part |
 | 📊 **Live progress** | A progress bar, model, effort, tokens, time and cost for each runner |
 | 📂 **Files and changes** | Click a runner to see its files, and a file to see its lines |
-| 🌿 **Isolated work** | Each runner has its own git worktree; nothing is merged for you |
+| 🌿 **Isolated work** | Each `/runners` runner has its own git worktree; nothing is merged for you |
 | 💰 **Costs and limits** | Session cost, token burn, and your 5-hour and 7-day limits |
-| 🛑 **Command brake** | Claude Code asks you before a runner's dangerous command |
+| 🛑 **Command brake** | Claude Code asks you before a runner's dangerous command, in your folder or in a worktree |
 
 ## 📦 Install
 
@@ -87,7 +87,7 @@ The panel shows the name of its session. In another Claude Code session on the s
 
 🔵 working · 🟢 done · 🔴 failed
 
-- It is always above the prompt, even before you launch anything. It sums up the runners, their tokens, time and cost, and your usage limits (5 hours and 7 days).
+- It is always above the prompt, even before you launch anything. It sums up the runners, their tokens, time and cost, and your usage limits (5 hours and 7 days). It has a colored frame, with the runners in one of their own, and the session's name on top.
 - It lists up to five runners a page, fewer in a short terminal. Failures of the latest launch come first, then the runners at work, then the ended ones.
 - The **progress bar** counts steps, not time: each runner plans its own steps and reports each one it finishes, through a small tool hidden from your main conversation. A part that is one long file may fill its bar all at once, and a runner that reports nothing shows an empty bar until it ends. The reports use a few extra tokens.
 - Each runner shows its **model and effort** (`low`, `med`, `high`, `xhigh`, `max`). The effort is the one its latest request carried, so it shows a few seconds after the start, and stays empty on a model that takes none.
@@ -102,7 +102,7 @@ The panel shows the name of its session. In another Claude Code session on the s
 
 ### 🌿 Your code
 
-- Each runner works in its own git worktree, starting from your **last commit**: uncommitted changes are not included.
+- Each runner launched with `/runners` works in its own git worktree, starting from your **last commit**: uncommitted changes are not included.
 - The mod never commits or merges anything into your branch. A worktree with changes is kept and `status` shows its path; one without changes is removed.
 - ⚠️ If two runners change the same file, the panel and `status` warn you before you merge their work.
 - Worktrees are created in `.claude/worktrees/`. Add that path to your `.gitignore`.
