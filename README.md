@@ -87,7 +87,7 @@ The panel shows the name of its session. In another Claude Code session on the s
 
 🔵 working · 🟢 done · 🔴 failed
 
-- It is always above the prompt, even before you launch anything. It sums up the runners, their tokens, time and cost, and your usage limits (5 hours and 7 days). It has a colored frame, with the runners in one of their own, and the session's name on top.
+- It is always above the prompt, even before you launch anything. It sums up the runners, their tokens, time and cost, and your usage limits (5 hours and 7 days). It has a colored frame, with the runners in one of their own, and the session's name on top. In a short terminal the frames go, so that the runners fit.
 - It lists up to five runners a page, fewer in a short terminal. Failures of the latest launch come first, then the runners at work, then the ended ones.
 - The **progress bar** counts steps, not time: each runner plans its own steps and reports each one it finishes, through a small tool hidden from your main conversation. A part that is one long file may fill its bar all at once, and a runner that reports nothing shows an empty bar until it ends. The reports use a few extra tokens.
 - Each runner shows its **model and effort** (`low`, `med`, `high`, `xhigh`, `max`). The effort is the one its latest request carried, so it shows a few seconds after the start, and stays empty on a model that takes none.

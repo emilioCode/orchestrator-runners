@@ -87,7 +87,7 @@ El panel muestra el nombre de su sesión. En otra sesión de Claude Code del mis
 
 🔵 trabajando · 🟢 listo · 🔴 falló
 
-- Está siempre sobre el prompt, incluso antes de lanzar nada. Resume los runners, sus tokens, tiempo y costo, y tus límites de uso (5 horas y 7 días). Tiene un borde de color, los runners van en otro dentro, y arriba sale el nombre de la sesión.
+- Está siempre sobre el prompt, incluso antes de lanzar nada. Resume los runners, sus tokens, tiempo y costo, y tus límites de uso (5 horas y 7 días). Tiene un borde de color, los runners van en otro dentro, y arriba sale el nombre de la sesión. En una terminal baja los bordes se quitan para que quepan los runners.
 - Lista hasta cinco runners por página, menos en una terminal baja. Primero salen los fallos del último lanzamiento, luego los que trabajan y después los terminados.
 - La **barra de progreso** cuenta pasos, no tiempo: cada runner planifica sus pasos y avisa cuando termina uno, con una pequeña herramienta oculta en tu conversación principal. Si su parte es un solo archivo largo, la barra puede llenarse de golpe, y si no avisa, queda vacía hasta que termine. Los avisos gastan algunos tokens más.
 - Cada runner muestra su **modelo y su effort** (`low`, `med`, `high`, `xhigh`, `max`). El effort es el que llevó su última petición: aparece unos segundos después de arrancar, y queda vacío si el modelo no lo usa.
