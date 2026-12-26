@@ -57,7 +57,7 @@ const engine = (on: On, world: World = {}) => {
   on('session.model', () => ({ value: 'claude-haiku-5-5' }))
   on('session.usage', () => ({ value: usage }))
   on('state.get', { key: 'runners' }, () => ({
-    value: { value: { shape: 'runners-3', value: seen.runners }, version: seen.version },
+    value: { value: { shape: 'runners-4', value: seen.runners }, version: seen.version },
   }))
   on('state.set', { key: 'runners' }, (_, e) => {
     if (e.ifVersion !== undefined && e.ifVersion !== seen.version) {
@@ -745,4 +745,29 @@ test('a border that goes leaves its columns to the titles', async ($, on) => {
   expect((await sized($, 8)).title).toBe(47)
   // Without either border the bars have room to be whole, two columns wider.
   expect((await sized($, 6)).title).toBe(49)
+})
+
+test('an isolated subagent shows all its worktree changed, and is never released', async ($, on) => {
+  const path = '/repo/.claude/worktrees/agent-x'
+  const seen = engine(on, {
+    git: { [path]: { diff: ':100644 100644 a b M\0src/a.ts\x001\t1\tsrc/a.ts\0' } },
+  })
+  const changed: Record<string, unknown>[] = []
+  on('state.set', { key: 'files' }, (_, e, next) => {
+    changed.push((e.value as { value: Record<string, unknown> }).value)
+    return next(e)
+  })
+  seen.runners = [
+    { id: 1, batch: 1, title: 'alone', status: 'running', agentId: 'agent-1', startedAt: 1, cwd: path, isIsolated: true },
+  ]
+  await $.turn.complete(turnEnd('agent-1', 'Done.'))
+  expect(JSON.stringify(changed.at(-1))).toContain('src/a.ts')
+  expect(seen.released).toEqual([])
+  expect((await $.command.run(run('status'))).text).toContain(path)
+})
+
+test('/runners clean says nothing was removed outside a repository', async ($, on) => {
+  engine(on, { isGit: false })
+  on('session.root', () => ({ value: '/repo' }))
+  expect((await $.command.run(run('clean'))).text).toContain('Nothing was removed')
 })

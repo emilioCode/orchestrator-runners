@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { track } from '../hooks/delegate'
+import { DELEGATE_SECTION, track } from '../hooks/delegate'
 
 const spawned = (agentId: string) => ({ agentId, title: agentId, startedAt: 1, cwd: '/repo' })
 
@@ -23,4 +23,11 @@ test('a resumed subagent goes back to work instead of being listed twice', async
   expect(list).toHaveLength(1)
   expect(list[0]!.status).toBe('running')
   expect(list[0]!.endedAt).toBe(undefined)
+})
+
+test('asks for worktrees only for separate branches or isolation, and by the engine', async () => {
+  expect(DELEGATE_SECTION).toContain('Subagents work in the current folder, not in a worktree.')
+  expect(DELEGATE_SECTION).toContain('separate branches or PRs in parallel, or for isolation')
+  expect(DELEGATE_SECTION).toContain('isolation: "worktree"')
+  expect(DELEGATE_SECTION).toContain('.claude/worktrees/')
 })

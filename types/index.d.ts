@@ -26,8 +26,10 @@ export type Runner = {
   base?: string
   /** The runner's own git worktree; absent once it was removed. */
   worktree?: { name: string; path: string; vcs: string; branch?: string }
-  /** The folder a subagent Claude started works in, shared with the session. */
+  /** The folder a subagent Claude started works in, as the engine gives it. */
   cwd?: string
+  /** That folder is a worktree the engine made for it alone; the mod never removes it. */
+  isIsolated?: true
   /** The runner's final answer, or why it failed. */
   note?: string
 }

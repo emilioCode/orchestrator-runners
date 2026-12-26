@@ -9,6 +9,7 @@ const en = {
     '/runners status       show every runner',
     '/runners panel        open the costs pane',
     '/runners stop [id]    stop one runner, or all of them',
+    '/runners clean        remove the worktrees with nothing to lose',
     '/runners auto <on|off> let Claude hand its work to subagents',
     '/runners lang <en|es> change the language',
   ].join('\n'),
@@ -102,6 +103,38 @@ const en = {
   stopFailed: (id: number, reason: string) => `Runner ${id} could not be stopped: ${reason}`,
   stopped: (id: number, path?: string) =>
     `Runner ${id} stopped.${path === undefined ? '' : ` Its changes are in ${path}`}`,
+  clean: {
+    failed: (reason: string) => `Nothing was removed: the worktrees cannot be read (${reason}).`,
+    none: 'There are no worktrees in .claude/worktrees/.',
+    summary: (removed: number, kept: number) => `Worktrees removed: ${removed}. Kept: ${kept}.`,
+    removed: 'Removed',
+    kept: 'Kept',
+    noBranch: 'no branch',
+    merged: (main: string) => `clean, and all its commits are in ${main}`,
+    branchDeleted: 'its local branch was deleted',
+    branchKept: (branch: string, reason: string) =>
+      `its local branch ${branch} stays, as \`git branch -d\` refused it (${reason})`,
+    dropped: (files: string) => `ignored files deleted with it: ${files}`,
+    missing: 'its folder is missing; `git worktree prune` forgets it',
+    locked: 'it is locked',
+    moved: 'its path does not lead where git says, or it changed just now',
+    session: 'this session is in it',
+    busy: 'a runner or subagent is working in it',
+    nested: 'it holds another worktree',
+    detached: 'it is on no branch (detached HEAD)',
+    isMain: 'it holds the main branch',
+    noMain: 'the main branch cannot be told (no origin/HEAD, and not one of main or master)',
+    foreign: 'it does not belong to this repository',
+    submodules: 'it has submodules',
+    hidden: 'some files are marked assume-unchanged or skip-worktree, which hides their changes',
+    changes: (files: string) => `it has uncommitted or untracked files: ${files}`,
+    ignored: (files: string) => `it has ignored files that removing it would delete: ${files}`,
+    ahead: (count: number, main: string) =>
+      `commits not in ${main}: ${count} (a squash-merged branch looks like this; if it is merged, remove it yourself)`,
+    new: 'it has no commit of its own and is less than 24 hours old: it may have just been started',
+    error: (detail: string) => `git failed: ${detail}`,
+    more: (count: number) => ` and ${count} more`,
+  },
 }
 
 export type Text = typeof en
@@ -114,6 +147,7 @@ const es: Text = {
     '/runners status       muestra todos los runners',
     '/runners panel        abre el panel de costos',
     '/runners stop [id]    detiene un runner, o todos',
+    '/runners clean        elimina los worktrees sin nada que perder',
     '/runners auto <on|off> que Claude reparta el trabajo en subagentes',
     '/runners lang <en|es> cambia el idioma',
   ].join('\n'),
@@ -204,6 +238,38 @@ const es: Text = {
   stopFailed: (id, reason) => `No se pudo detener el runner ${id}: ${reason}`,
   stopped: (id, path) =>
     `Runner ${id} detenido.${path === undefined ? '' : ` Sus cambios están en ${path}`}`,
+  clean: {
+    failed: reason => `No se eliminó nada: no se pueden leer los worktrees (${reason}).`,
+    none: 'No hay worktrees en .claude/worktrees/.',
+    summary: (removed, kept) => `Worktrees eliminados: ${removed}. Conservados: ${kept}.`,
+    removed: 'Eliminado',
+    kept: 'Conservado',
+    noBranch: 'sin rama',
+    merged: main => `está limpio y todos sus commits están en ${main}`,
+    branchDeleted: 'se borró su rama local',
+    branchKept: (branch, reason) =>
+      `su rama local ${branch} se queda, porque \`git branch -d\` la rechazó (${reason})`,
+    dropped: files => `archivos ignorados borrados con él: ${files}`,
+    missing: 'falta su carpeta; `git worktree prune` lo olvida',
+    locked: 'está bloqueado',
+    moved: 'su ruta no lleva adonde dice git, o acaba de cambiar',
+    session: 'esta sesión está dentro',
+    busy: 'un runner o subagente está trabajando en él',
+    nested: 'contiene otro worktree',
+    detached: 'no está en ninguna rama (HEAD separado)',
+    isMain: 'tiene la rama principal',
+    noMain: 'no se puede saber cuál es la rama principal (no hay origin/HEAD, ni una sola entre main y master)',
+    foreign: 'no pertenece a este repositorio',
+    submodules: 'tiene submódulos',
+    hidden: 'hay archivos marcados assume-unchanged o skip-worktree, que ocultan sus cambios',
+    changes: files => `tiene archivos sin commit o sin seguimiento: ${files}`,
+    ignored: files => `tiene archivos ignorados que se borrarían al eliminarlo: ${files}`,
+    ahead: (count, main) =>
+      `commits que no están en ${main}: ${count} (así se ve una rama unida con squash; si ya está unida, elimínalo tú)`,
+    new: 'no tiene ningún commit propio y tiene menos de 24 horas: puede que acabe de empezar',
+    error: detail => `git falló: ${detail}`,
+    more: count => ` y ${count} más`,
+  },
 }
 
 export const textFor = (language: Language): Text => (language === 'es' ? es : en)

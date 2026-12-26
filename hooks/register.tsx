@@ -5,10 +5,12 @@ import type { Diff, Language, Lately, Layout, Runner, Spending, Touched, View } 
 import { dangerOf } from './brake'
 import { branches } from './branches'
 import { addSample, byModel, chart, paceOf, perMinute, spark, timeLeft } from './burn'
+import { clean } from './clean'
 import { DELEGATE_SECTION, track } from './delegate'
 import { readPatch, wrapLines } from './diff'
 import { MOST_FILES, conflicts, readDiff, readUntracked, tree, within } from './files'
 import {
+  cleanText,
   current,
   cut,
   dollars,
@@ -36,7 +38,7 @@ import type { Text as Texts } from './text'
 
 // Change the tag when a Runner's fields change: it declines older stored values.
 const runners = atom({ plugin: 'orchestrator-runners', key: 'runners' } as const, [], {
-  shape: 'runners-3',
+  shape: 'runners-4',
 })
 const noFiles: Record<string, Touched> = {}
 const files = atom({ plugin: 'orchestrator-runners', key: 'files' } as const, noFiles, {
@@ -219,13 +221,17 @@ const scan = async ($: EngineInterface, id: number) => {
   const folder = before?.worktree?.path ?? before?.cwd
   if (!before || !folder) return
   // A shared folder holds others' changes too, so only what this one wrote is read.
-  const only = before.worktree ? [] : ((await read($, files))[id]?.writes ?? [])
-  if (!before.worktree && only.length === 0) return
+  const isAlone = before.worktree !== undefined || before.isIsolated === true
+  const only = isAlone ? [] : ((await read($, files))[id]?.writes ?? [])
+  if (!isAlone && only.length === 0) return
   const git = (...args: string[]) => gitIn($, folder, args)
-  const [diff, others] = await Promise.all([
+  // The engine removes a subagent's unchanged worktree, so its folder may be gone.
+  const answers = await Promise.all([
     git('diff', '--raw', '--numstat', '-z', '--no-renames', '--no-ext-diff', before.base || 'HEAD', '--', ...only),
     git('ls-files', '--others', '--exclude-standard', '-z', '--', ...only),
-  ])
+  ]).catch(() => undefined)
+  if (!answers) return
+  const [diff, others] = answers
   if (diff.exitCode !== 0 || others.exitCode !== 0) return
   const paths = others.stdout.split('\0').filter(Boolean).slice(0, MOST_FILES)
   const counts =
@@ -442,11 +448,47 @@ const stop = async ($: EngineInterface, id?: number) => {
         return t.stopFailed(runner.id, answer.deny)
       }
       await tidy($, runner.id)
-      const kept = (await read($, runners)).find(one => one.id === runner.id)?.worktree
-      return t.stopped(runner.id, kept?.path)
+      const after = (await read($, runners)).find(one => one.id === runner.id)
+      const hasChanges = ((await read($, files))[runner.id]?.changes.length ?? 0) > 0
+      const own = after?.isIsolated && hasChanges ? after.cwd : undefined
+      return t.stopped(runner.id, after?.worktree?.path ?? own)
     }),
   )
   return lines.join('\n')
+}
+
+/** Removes the worktrees in `.claude/worktrees/` that hold nothing to lose. */
+const sweep = async ($: EngineInterface) => {
+  const cwd = await $.session.cwd()
+  const report = await clean(
+    {
+      git: (folder, args) => gitIn($, folder, args),
+      realPath: path =>
+        $.fs.stat(path, { resolve: true }).then(
+          one => one.realPath,
+          () => undefined,
+        ),
+      here: async () => [await $.session.cwd(), await $.session.root()],
+      busy: async () => {
+        const agents = (await $.agent.list())
+          .filter(one => !['completed', 'failed', 'killed'].includes(one.status))
+          .map(one => one.cwd)
+        const own = (await read($, runners))
+          .filter(isActive)
+          .flatMap(one => one.worktree?.path ?? one.cwd ?? [])
+        return [...agents, ...own]
+      },
+      now: () => $.clock.now(),
+    },
+    cwd,
+  )
+  if ('verdicts' in report) {
+    const gone = new Set(report.verdicts.filter(one => one.reason.kind === 'removed').map(one => one.path))
+    await update($, runners, list =>
+      list.map(one => (one.worktree && gone.has(one.worktree.path) ? { ...one, worktree: undefined } : one)),
+    )
+  }
+  return cleanText(await texts($), report)
 }
 
 /** The limits that the pace of the readings would use up before they start over. */
@@ -521,6 +563,8 @@ const recall = async ($: EngineInterface) => {
 
 export const register: Register = (on, options) => {
   const max = Number(options.maxRunners ?? 10)
+  /** The worktrees the engine just made for subagents about to start, by their id. */
+  const copies = new Map<string, { path: string; revision?: string }>()
 
   on('session.start', async ($, e, next) => {
     await recall($)
@@ -584,6 +628,13 @@ export const register: Register = (on, options) => {
         return { text: command.isOn ? t.autoOn : t.autoOff }
       case 'stop':
         return { text: await stop($, command.id) }
+      case 'clean':
+        // A git or engine failure here must say so, never look like a clean run.
+        return {
+          text: await sweep($).catch((error: unknown) =>
+            t.clean.failed(error instanceof Error ? error.message : String(error)),
+          ),
+        }
       case 'launch':
         return {
           text: await launch($, command.count, command.task, max),
@@ -609,6 +660,16 @@ export const register: Register = (on, options) => {
     }
   })
 
+  // Where the engine isolates a subagent, it says so here, before the start ends.
+  on('vcs.isolate', async ($, e, next) => {
+    const made = await next(e)
+    // `from` itself as the path isolates in place: a shared folder, not a copy.
+    if (e.agentId !== undefined && made.deny === undefined && made.path !== e.from) {
+      copies.set(e.agentId, { path: made.path, revision: made.revision })
+    }
+    return made
+  })
+
   // Every subagent Claude starts shows in the panel; `/runners` lists its own.
   on('agent.spawn', async ($, e, next) => {
     if (next.origin.plugin === 'orchestrator-runners') return next(e)
@@ -618,13 +679,26 @@ export const register: Register = (on, options) => {
     if (agent.deny !== undefined || !agent.agentId) return agent
     const { agentId, model } = agent
     await (async () => {
-      const here = e.cwd ?? (await $.session.cwd())
+      const copy = copies.get(agentId)
+      copies.delete(agentId)
+      // Where the engine says it works: a worktree of its own, else a shared folder.
+      const listed = (await $.agent.list().catch(() => [])).find(one => one.id === agentId)?.cwd
+      const here = listed ?? copy?.path ?? e.cwd ?? (await $.session.cwd())
       const top = await gitIn($, here, ['rev-parse', '--show-toplevel', 'HEAD'])
       const [root, head] = top.exitCode === 0 ? top.stdout.trim().split('\n') : []
       const startedAt = await $.clock.now()
       const title = e.description || e.subagentType
       await update($, runners, list =>
-        track(list, { agentId, model, title, startedAt, cwd: root || here, base: head }),
+        track(list, {
+          agentId,
+          model,
+          title,
+          startedAt,
+          cwd: root || here,
+          // The commit the copy started from, though it may have committed since.
+          base: copy?.revision ?? head,
+          ...(copy && { isIsolated: true as const }),
+        }),
       )
       await update($, shownAt, () => startedAt)
       watch($)
@@ -1178,7 +1252,8 @@ export const register: Register = (on, options) => {
         ? [...tree({ ...touched, reads: [] }), ...tree({ reads: touched.reads.filter(path => !touched.changes.some(one => one.path === path)), changes: [] })]
         : []
       // In a low pane the files matter more; `/runners status` shows the path too.
-      const isPathShown = opened.worktree !== undefined && (!isTerminal || e.props.scroll.bodyRows >= 9)
+      const folder = opened.worktree?.path ?? (opened.isIsolated ? opened.cwd : undefined)
+      const isPathShown = folder !== undefined && (!isTerminal || e.props.scroll.bodyRows >= 9)
       const taken = 3 + [note !== undefined, isNarrow, isPathShown].filter(Boolean).length
       const room = isTerminal ? e.props.scroll.bodyRows - taken : 20
       const lines = pageOf(all, shown.filePage, fitting(all.length, room, 40))
@@ -1220,9 +1295,9 @@ export const register: Register = (on, options) => {
               </Text>
             </Box>
           </Box>
-          {isPathShown && opened.worktree && (
+          {isPathShown && (
             <Text dimColor wrap="truncate-start">
-              {opened.worktree.path}
+              {folder}
             </Text>
           )}
           {note !== undefined && (
