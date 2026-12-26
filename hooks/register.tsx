@@ -94,6 +94,10 @@ const COLOR = {
 } as const
 
 const PAGE = 5
+/** Rows of the tree on a page. */
+const TREE_PAGE = 10
+/** Rows the tree needs, under the header, to show the orchestrator above the runners. */
+const ROOT_ROOM = 7
 const MODEL_COLUMNS = 6
 const EFFORT_COLUMNS = 5
 
@@ -106,6 +110,15 @@ const PANE = 'orchestrator-runners'
 /** Each frame, the panel's and the runners', takes a row above and below, and two columns on each side. */
 const FRAME_ROWS = 2
 const FRAME_COLUMNS = 4
+/**
+ * How many frames fit beside `fixed` rows and what goes under them, the inner
+ * one dropped first; `needed` is told the rows that many frames leave.
+ */
+const framesFor = (bodyRows: number, fixed: number, needed: (room: number) => number) =>
+  [2, 1].find(count => {
+    const room = bodyRows - fixed - count * FRAME_ROWS
+    return room >= needed(room)
+  }) ?? 0
 /** Opens the pane; first of all, as the engine seats at any width only what a press asks. */
 /** Above the prompt the pane stays low, so that the list fits under it; a file's lines may take more. */
 const paneRows = (file: string | undefined) => (file === undefined ? 6 : undefined)
@@ -699,19 +712,32 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     const { Box, Button, Text } = $.ui.resolve(e)
-    const width = e.props.bodyColumns - FRAME_COLUMNS
-    const frame = (content: RenderChildren) => (
+    const isTerminal = e.surface === 'terminal'
+    const bordered = (content: RenderChildren) => (
       <Box flexDirection="column" borderStyle="round" borderColor={BLUE} paddingX={1}>
         {content}
       </Box>
     )
-    /** Where the runners go, framed within the panel. */
-    const place = (content: RenderChildren) => (
-      <Box flexDirection="column" borderStyle="round" borderColor={BLUE} paddingX={1}>
-        {content}
-      </Box>
-    )
-    const inner = width - FRAME_COLUMNS
+    const bare = (content: RenderChildren) => <Box flexDirection="column">{content}</Box>
+    /**
+     * The frames for `fixed` rows of header and a page under it: `frame` is the
+     * panel's, `place` the one of where the runners go. `room` is what is left
+     * for the page, and `width` and `inner` the columns within each.
+     */
+    const fit = (fixed: number, needed: (room: number) => number) => {
+      // Only the terminal has its rows counted.
+      // Not `maxRows`: Claude Code may draw a row of its own in the band.
+      const { bodyRows } = e.props.scroll
+      const frames = isTerminal ? framesFor(bodyRows, fixed, needed) : 2
+      const width = e.props.bodyColumns - (frames > 0 ? FRAME_COLUMNS : 0)
+      return {
+        room: isTerminal ? bodyRows - fixed - frames * FRAME_ROWS : 40,
+        width,
+        inner: width - (frames > 1 ? FRAME_COLUMNS : 0),
+        frame: frames > 0 ? bordered : bare,
+        place: frames > 1 ? bordered : bare,
+      }
+    }
     const chosen = await read($, language)
     const t = textFor(chosen)
     const languageSwitch = (
@@ -756,6 +782,7 @@ export const register: Register = (on, options) => {
       />
     )
     if (list.length === 0) {
+      const { frame, place } = fit(nameRows + 1, () => 1)
       return frame(
         <Box flexDirection="column">
           {nameLine}
@@ -778,7 +805,6 @@ export const register: Register = (on, options) => {
     }
 
     const shown = await read($, view)
-    const isTerminal = e.surface === 'terminal'
     const shared = new Set(conflicts(current(list), await read($, files)).map(one => one.path))
     const tokenPace = sum.active > 0 ? perMinute(readings, 'tokens', now) : undefined
     const warnings = [
@@ -809,8 +835,21 @@ export const register: Register = (on, options) => {
       </Box>
     )
 
+    const rows = isTree ? branches(inOrder(list), await read($, files), shown.expanded) : []
+    const [count, most] = isTree ? [rows.length, TREE_PAGE] : [list.length, PAGE]
+    // A whole page, with its buttons when there are more; the tree also tops it with a row.
+    const pageRows = Math.min(count, most) + (count > most ? 1 : 0)
+    // The name, the counts, the totals and the warnings stand above the page.
+    const { room, width, inner, frame, place } = fit(nameRows + 2 + warnings.length, left =>
+      isTree && left >= ROOT_ROOM ? pageRows + 1 : pageRows,
+    )
+    // A single row for the page is a runner's: the first page, and no buttons.
+    const isPagerShown = room > 1
+    const turned = (at: number) => (isPagerShown ? at : 0)
+
     /** Both buttons stay on every page: one that went would take the keyboard with it. */
     const pager = ({ page, pages }: { page: number; pages: number }, key: 'page' | 'treePage') =>
+      isPagerShown &&
       pages > 1 && (
         <Box gap={2}>
           <Button
@@ -861,8 +900,6 @@ export const register: Register = (on, options) => {
         ))}
       </Box>
     )
-    // Not `maxRows`: Claude Code may draw a row of its own in the band.
-    const room = isTerminal ? e.props.scroll.bodyRows - 2 * FRAME_ROWS - nameRows - warnings.length : 40
     // Every row keeps the width of its button, so that the columns line up.
     const stopColumns = sum.active > 0 ? t.stop.length + 4 : 0
     const barColumns = isTerminal && inner < 100 ? 6 : BAR_COLUMNS
@@ -874,12 +911,12 @@ export const register: Register = (on, options) => {
     )
 
     if (isTree) {
-      const rows = branches(inOrder(list), await read($, files), shown.expanded)
-      const hasRoot = room >= 9
+      // The orchestrator's row gives way when the page fits only without it.
+      const hasRoot = room >= ROOT_ROOM && room !== pageRows
       const paged = pageOf(
         rows,
-        shown.treePage,
-        fitting(rows.length, room - (hasRoot ? 3 : 2), 10),
+        turned(shown.treePage),
+        fitting(rows.length, room - (hasRoot ? 1 : 0), TREE_PAGE),
       )
       const titleColumns = Math.max(12, inner - stopColumns - MODEL_COLUMNS - effortColumns - 31)
       return frame(
@@ -994,7 +1031,7 @@ export const register: Register = (on, options) => {
       )
     }
 
-    const paged = pageOf(inOrder(list), shown.page, fitting(list.length, room - 2, PAGE))
+    const paged = pageOf(inOrder(list), turned(shown.page), fitting(list.length, room, PAGE))
     const titleColumns = Math.max(12, inner - stopColumns - barColumns - MODEL_COLUMNS - effortColumns - 29)
     return frame(
       <Box flexDirection="column">
