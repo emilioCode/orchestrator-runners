@@ -45,7 +45,7 @@ const en = {
   diffFailed: 'Its changes cannot be read: the worktree may be gone.',
   conflict: (path: string, ids: number[], more: number) =>
     `Runners ${ids.join(', ')} changed the same file: ${path}${more === 0 ? '' : ` (and ${more} more)`}`,
-  none: 'No runners yet. Type your task as usual.',
+  none: 'No runners yet. Type your task.',
   stop: 'Stop',
   stopAll: 'Stop all',
   close: 'Close',
@@ -149,7 +149,7 @@ const es: Text = {
   diffFailed: 'No se pueden leer sus cambios: quizá ya no exista el worktree.',
   conflict: (path, ids, more) =>
     `Los runners ${ids.join(', ')} cambiaron el mismo archivo: ${path}${more === 0 ? '' : ` (y ${more} más)`}`,
-  none: 'Todavía no hay runners. Escribe tu tarea como siempre.',
+  none: 'Todavía no hay runners. Escribe tu tarea.',
   stop: 'Detener',
   stopAll: 'Detener todos',
   close: 'Cerrar',

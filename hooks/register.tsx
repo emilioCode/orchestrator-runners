@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
 import type { Diff, Language, Lately, Layout, Runner, Spending, Touched, View } from '../types'
 import { dangerOf } from './brake'
@@ -100,6 +100,9 @@ const fitting = (count: number, room: number, most: number) =>
 const PACE_COLUMNS = 8
 const BAR_COLUMNS = 8
 const PANE = 'orchestrator-runners'
+/** The panel's frame takes a row above and below, and two columns on each side. */
+const FRAME_ROWS = 2
+const FRAME_COLUMNS = 4
 /** Opens the pane; first of all, as the engine seats at any width only what a press asks. */
 /** Above the prompt the pane stays low, so that the list fits under it; a file's lines may take more. */
 const paneRows = (file: string | undefined) => (file === undefined ? 6 : undefined)
@@ -671,6 +674,12 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     const { Box, Button, Text } = $.ui.resolve(e)
+    const width = e.props.bodyColumns - FRAME_COLUMNS
+    const frame = (content: RenderChildren) => (
+      <Box flexDirection="column" borderStyle="round" borderColor={BLUE} paddingX={1}>
+        {content}
+      </Box>
+    )
     const chosen = await read($, language)
     const t = textFor(chosen)
     const languageSwitch = (
@@ -703,7 +712,7 @@ export const register: Register = (on, options) => {
       />
     )
     if (list.length === 0) {
-      return (
+      return frame(
         <Box flexDirection="column">
           <Box justifyContent="space-between" gap={2}>
             <Text bold wrap="truncate-end">
@@ -778,7 +787,7 @@ export const register: Register = (on, options) => {
     const paceText = tokenPace !== undefined && t.perMinute(tokens(t, Math.round(tokenPace)))
     // Whole or not at all: the costs show it too.
     const isPaceShown =
-      paceText && summary.length + paceText.length + t.costs.length + 9 <= e.props.bodyColumns
+      paceText && summary.length + paceText.length + t.costs.length + 9 <= width
     const head = (
       <Box flexDirection="column">
         <Box justifyContent="space-between" gap={2}>
@@ -805,10 +814,10 @@ export const register: Register = (on, options) => {
       </Box>
     )
     // Not `maxRows`: Claude Code may draw a row of its own in the band.
-    const room = isTerminal ? e.props.scroll.bodyRows - warnings.length : 40
+    const room = isTerminal ? e.props.scroll.bodyRows - FRAME_ROWS - warnings.length : 40
     // Every row keeps the width of its button, so that the columns line up.
     const stopColumns = sum.active > 0 ? t.stop.length + 4 : 0
-    const barColumns = isTerminal && e.props.bodyColumns < 100 ? 6 : BAR_COLUMNS
+    const barColumns = isTerminal && width < 100 ? 6 : BAR_COLUMNS
     const bar = (runner: Runner) => (
       <Box mono flexShrink={0}>
         <Text color={COLOR[runner.status]}>{'█'.repeat(filled(runner, barColumns))}</Text>
@@ -824,8 +833,8 @@ export const register: Register = (on, options) => {
         shown.treePage,
         fitting(rows.length, room - (hasRoot ? 3 : 2), 10),
       )
-      const titleColumns = Math.max(12, e.props.bodyColumns - stopColumns - MODEL_COLUMNS - effortColumns - 31)
-      return (
+      const titleColumns = Math.max(12, width - stopColumns - MODEL_COLUMNS - effortColumns - 31)
+      return frame(
         <Box flexDirection="column">
           {head}
           {hasRoot && (
@@ -879,7 +888,7 @@ export const register: Register = (on, options) => {
                         onPress={() => show($, { open: runner.id, file: file.path })}
                       >
                         <Text color={shared.has(file.path) ? 'warning' : undefined}>
-                          {cut(file.path, Math.max(12, e.props.bodyColumns - 28))}
+                          {cut(file.path, Math.max(12, width - 28))}
                         </Text>
                       </Button>
                     )}
@@ -934,8 +943,8 @@ export const register: Register = (on, options) => {
     }
 
     const paged = pageOf(inOrder(list), shown.page, fitting(list.length, room - 2, PAGE))
-    const titleColumns = Math.max(12, e.props.bodyColumns - stopColumns - barColumns - MODEL_COLUMNS - effortColumns - 29)
-    return (
+    const titleColumns = Math.max(12, width - stopColumns - barColumns - MODEL_COLUMNS - effortColumns - 29)
+    return frame(
       <Box flexDirection="column">
         {head}
         <Box flexDirection="column" rowGap={isTerminal ? 0 : 1}>
