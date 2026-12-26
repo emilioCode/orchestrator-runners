@@ -42,6 +42,7 @@ Comprobado con Claude Code 2.1.358 en terminal. Los runners necesitan un reposit
 | 📋 `/runners status` | Muestra estado, modelo, tokens, tiempo y costo estimado |
 | 💰 `/runners panel` | Abre el panel de costos |
 | ⏹️ `/runners stop [id]` | Detiene un runner, o todos |
+| 🧹 `/runners clean` | Elimina los worktrees sin nada que perder, y dice por qué conserva los demás |
 | 🌐 `/runners lang <en\|es>` | Cambia el idioma |
 | 🤖 `/runners auto <on\|off>` | Activa o desactiva el modo automático (activado por defecto) |
 
@@ -80,7 +81,8 @@ El panel muestra el nombre de su sesión. En otra sesión de Claude Code del mis
 - Escribes como siempre. Claude recibe la instrucción de delegar cada tarea en subagentes, con el contexto de la conversación, y de responder él mismo las preguntas cortas. Es una instrucción, no un bloqueo: alguna vez puede hacer algo él mismo.
 - Todo subagente que Claude lanza aparece en el panel, también con el modo desactivado.
 - Estos subagentes trabajan **directamente en tu carpeta**, no en un worktree: sus cambios están ahí al momento, y dos de ellos pueden pisarse.
-- Sus archivos son los que usaron con `Read`, `Edit` y `Write`. Los cambios hechos con comandos de shell no se listan, y las líneas de un archivo pueden incluir tus cambios sin commit.
+- La excepción: si pides **ramas o PRs separados en paralelo**, o aislamiento, Claude recibe la instrucción de dar a cada uno de esos subagentes su propio worktree en `.claude/worktrees/`, con su propia rama. Lo crea Claude Code, a partir del commit que diga su ajuste `worktree.baseRef` (por defecto, la rama principal más reciente), sin tus cambios sin commit. Claude Code lo elimina si el subagente no deja cambios; si los deja, se queda. El mod nunca lo elimina por su cuenta.
+- En tu carpeta, los archivos de un subagente son los que usó con `Read`, `Edit` y `Write`: los cambios hechos con comandos de shell no se listan, y las líneas de un archivo pueden incluir tus cambios sin commit. Un subagente en su propio worktree lista todos los cambios de ahí, commits incluidos, y `status` y su panel muestran la ruta.
 - Delegar gasta más tokens que hacer el trabajo en la conversación principal. `maxRunners` no limita estos subagentes.
 
 ### 📊 El panel principal
@@ -103,9 +105,26 @@ El panel muestra el nombre de su sesión. En otra sesión de Claude Code del mis
 ### 🌿 Tu código
 
 - Cada runner lanzado con `/runners` trabaja en su propio worktree de git, a partir de tu **último commit**: los cambios sin commit no se incluyen.
-- El mod no hace commit ni une nada a tu rama. Si un runner deja cambios, su worktree se conserva y `status` muestra la ruta; si no, se elimina.
+- El mod no hace commit ni une nada a tu rama. Cuando termina un runner de `/runners`, su worktree se conserva si tiene cambios, y `status` muestra la ruta; si no tiene, se elimina. Aparte de eso, el mod solo elimina un worktree cuando ejecutas `/runners clean`.
 - ⚠️ Si dos runners cambian el mismo archivo, el panel y `status` lo avisan antes de que unas su trabajo.
 - Los worktrees se crean en `.claude/worktrees/`. Agrega esa ruta a tu `.gitignore`.
+
+### 🧹 Limpiar worktrees
+
+`/runners clean` revisa los worktrees de la carpeta `.claude/worktrees/` del repositorio, los haya creado quien sea, y lista cada uno con su rama y por qué se eliminó o se conservó. No hay un paso de vista previa: lo que cumple todas las condiciones se elimina en el momento. Necesita git 2.31 o posterior; con uno anterior, todo se conserva.
+
+Elimina un worktree, y luego su rama local, solo cuando se cumple **todo** esto:
+
+- Su ruta real está dentro de `.claude/worktrees/` y no contiene otro worktree.
+- No tiene cambios, ni archivos sin seguimiento, ni submódulos, ni archivos marcados `assume-unchanged` o `skip-worktree`.
+- No tiene archivos ignorados, salvo `node_modules/`, `__pycache__/` y `.DS_Store`, que **se borran con él**. Git borraría cualquier archivo ignorado sin avisar, así que un worktree con un `.env` o cualquier otro se queda.
+- Todos sus commits están en la rama principal: la que indica `origin/HEAD` o, si no, la única que haya entre `main` y `master`; en la copia local o en la de `origin`, según el último fetch. Una rama unida con squash o con rebase no cuenta, así que se queda.
+- Está en una rama distinta de la principal, no está bloqueado, esta sesión no está dentro y ningún runner ni subagente de esta sesión trabaja en él.
+- Tiene algún commit propio, o más de **24 horas**. Un worktree limpio y sin commits puede ser de otra sesión que acaba de empezar.
+
+Nunca usa `--force` ni `git branch -D`, y nunca toca ramas remotas, tu carpeta principal ni otros worktrees. Si git falla o algo no se puede saber, el worktree se queda. Si `git branch -d` rechaza la rama (compara con su upstream o, si no tiene, con la rama que esté activa), la rama se queda y se te avisa.
+
+No puede ver a otra sesión o programa que trabaje en un worktree sin bloquear: ciérralos antes.
 
 ### 💰 Costos y límites
 
@@ -127,13 +146,15 @@ El mod no tiene servidor, ni telemetría, ni conexiones de red propias. Todo pas
 
 | Qué | Detalle |
 | --- | --- |
-| 🖥️ **Programas** | Solo `git`: `status`, `ls-files`, `rev-parse`, `diff` y `grep`, para saber cuál es tu último commit y leer qué cambió cada runner. Claude Code crea el worktree de cada runner y lo elimina si no tiene cambios |
+| 🖥️ **Programas** | Solo `git`. Para saber cuál es tu último commit y leer qué cambió cada runner: `status`, `ls-files`, `rev-parse`, `diff` y `grep`. Para `/runners clean`, además, `worktree list`, `symbolic-ref`, `rev-list` y `log`, y los dos únicos que borran: `worktree remove` y `branch -d`. Claude Code crea el worktree de cada runner y lo elimina, a petición del mod, si no tiene cambios |
+| 📁 **Archivos** | Para `/runners clean`, pregunta a Claude Code adónde lleva de verdad la ruta de cada worktree. No lee el contenido de ningún archivo |
 | 📤 **Lo que se envía a Claude para dividir la tarea** | Tu tarea y los nombres de hasta 400 archivos registrados en git, no su contenido. Con un solo runner no hay división ni esa llamada |
 | 🤖 **Lo que recibe cada runner** | Su parte, tu tarea completa, los títulos de las otras partes, las reglas para trabajar en su worktree y cómo avisar de su progreso. Desde ahí trabaja como cualquier subagente de Claude Code: lo que lee va a Claude |
 | 🧰 **Herramientas** | Agrega una, `progress`, que solo ven los runners y solo actualiza el panel. Usa una por su cuenta, `TaskStop`, cuando detienes un runner. También llama a `ListAgents` para leer el nombre de tu sesión |
 | 👀 **Hooks en `Read`, `Edit` y `Write`** | Anotan qué archivo usó un runner, para mostrarlo en el panel. No cambian ni la llamada ni su resultado |
 | 🛑 **Hook en los permisos de `Bash` y `Monitor`** | Es el freno de comandos. Solo puede convertir el comando de un runner en una pregunta para ti, o rechazarlo si falla la propia comprobación; nunca permite uno. Además de los casos de arriba, pregunta por cambios de permisos recursivos, descargas que pasan directo a una consola y comandos que borran bases de datos o recursos en la nube |
-| 🤖 **Hooks en el prompt de sistema y al arrancar un subagente** | En modo automático añaden la instrucción de delegar. A cada subagente que Claude lanza se le pide además que informe su progreso, y `git rev-parse` encuentra su carpeta y su commit |
+| 🤖 **Hooks en el prompt de sistema y al arrancar un subagente** | En modo automático añaden la instrucción de delegar. A cada subagente que Claude lanza se le pide además que informe su progreso; Claude Code dice en qué carpeta trabaja y `git rev-parse` encuentra su commit |
+| 🌿 **Hook al crear un worktree** | Anota el worktree que Claude Code crea para un subagente, para mostrar sus cambios. No cambia nada |
 | 🔄 **Hook al iniciar la sesión** | Recupera tu idioma, tu vista y tu modo, también después de `/clear`. No envía ningún mensaje |
 | 💾 **Lo que guarda en tu máquina** | Tu idioma, tu vista y tu modo. No pide claves ni contraseñas, ni las busca |
 
