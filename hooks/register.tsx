@@ -5,6 +5,7 @@ import type { Diff, Language, Lately, Layout, Runner, Spending, Touched, View } 
 import { dangerOf } from './brake'
 import { branches } from './branches'
 import { addSample, byModel, chart, paceOf, perMinute, spark, timeLeft } from './burn'
+import { DELEGATE_SECTION, track } from './delegate'
 import { readPatch, wrapLines } from './diff'
 import { MOST_FILES, conflicts, readDiff, readUntracked, tree, within } from './files'
 import {
@@ -58,6 +59,8 @@ const spending = atom({ plugin: 'orchestrator-runners', key: 'spending' } as con
 const shownAt = atom({ plugin: 'orchestrator-runners', key: 'now' } as const, 0)
 
 const language = atom({ plugin: 'orchestrator-runners', key: 'language' } as const, 'en')
+
+const auto = atom({ plugin: 'orchestrator-runners', key: 'auto' } as const, true)
 
 const layout = atom(
   { plugin: 'orchestrator-runners', key: 'layout' } as const,
@@ -168,9 +171,9 @@ const readShown = async ($: EngineInterface, id: number) => {
   const runner = (await read($, runners)).find(one => one.id === id)
   const kind = (await read($, files))[id]?.changes.find(one => one.path === file)?.kind
   const patchOf = async (): Promise<Diff['lines']> => {
-    if (!runner?.worktree || !kind) return undefined
+    const folder = runner?.worktree?.path ?? runner?.cwd
+    if (!runner || !folder || !kind) return undefined
     const args = ['diff', '--no-color', '--no-ext-diff', '--no-renames']
-    const folder = runner.worktree.path
     const tracked = await gitIn($, folder, [...args, runner.base || 'HEAD', '--', file])
     if (tracked.exitCode !== 0) return undefined
     if (tracked.stdout !== '' || kind !== 'new') return readPatch(tracked.stdout)
@@ -186,11 +189,15 @@ const readShown = async ($: EngineInterface, id: number) => {
 /** Reads from git what the runner changed, by whatever means it did. */
 const scan = async ($: EngineInterface, id: number) => {
   const before = (await read($, runners)).find(one => one.id === id)
-  if (!before?.worktree) return
-  const git = (...args: string[]) => gitIn($, before.worktree!.path, args)
+  const folder = before?.worktree?.path ?? before?.cwd
+  if (!before || !folder) return
+  // A shared folder holds others' changes too, so only what this one wrote is read.
+  const only = before.worktree ? [] : ((await read($, files))[id]?.writes ?? [])
+  if (!before.worktree && only.length === 0) return
+  const git = (...args: string[]) => gitIn($, folder, args)
   const [diff, others] = await Promise.all([
-    git('diff', '--raw', '--numstat', '-z', '--no-renames', '--no-ext-diff', before.base || 'HEAD'),
-    git('ls-files', '--others', '--exclude-standard', '-z'),
+    git('diff', '--raw', '--numstat', '-z', '--no-renames', '--no-ext-diff', before.base || 'HEAD', '--', ...only),
+    git('ls-files', '--others', '--exclude-standard', '-z', '--', ...only),
   ])
   if (diff.exitCode !== 0 || others.exitCode !== 0) return
   const paths = others.stdout.split('\0').filter(Boolean).slice(0, MOST_FILES)
@@ -442,14 +449,21 @@ const note = async (
 ) => {
   if (!agentId) return
   const runner = (await read($, runners)).find(one => one.agentId === agentId)
-  const path = runner?.worktree && within(runner.worktree.path, file)
+  const folder = runner?.worktree?.path ?? runner?.cwd
+  const path = folder === undefined ? undefined : within(folder, file)
   if (!runner || !path) return
   await update($, files, all => {
-    const { reads, changes } = all[runner.id] ?? { reads: [], changes: [] }
+    const { reads, changes, writes = [] } = all[runner.id] ?? { reads: [], changes: [] }
+    const isWritten = action === 'wrote' && !writes.includes(path) && writes.length < MOST_FILES
     const isNew = action === 'read' && !reads.includes(path) && reads.length < MOST_FILES
     return {
       ...all,
-      [runner.id]: { reads: isNew ? [...reads, path] : reads, changes, lately: { action, path } },
+      [runner.id]: {
+        reads: isNew ? [...reads, path] : reads,
+        writes: isWritten ? [...writes, path] : writes,
+        changes,
+        lately: { action, path },
+      },
     }
   })
 }
@@ -468,10 +482,12 @@ const conflictText = async ($: EngineInterface, t: Texts) => {
   return first && t.conflict(first.path, first.ids, found.length - 1)
 }
 
-/** The person's language and layout, as they last chose them. */
+/** The person's language, mode and layout, as they last chose them. */
 const recall = async ($: EngineInterface) => {
   const stored = await $.store.get('language')
   if (stored === 'en' || stored === 'es') await update($, language, () => stored)
+  const delegating = await $.store.get('auto')
+  if (typeof delegating === 'boolean') await update($, auto, () => delegating)
   const arranged = await $.store.get('layout')
   if (arranged === 'list' || arranged === 'tree') await update($, layout, () => arranged)
 }
@@ -529,6 +545,10 @@ export const register: Register = (on, options) => {
       case 'language':
         await speak($, command.language)
         return { text: (await texts($)).language }
+      case 'auto':
+        await update($, auto, () => command.isOn)
+        await $.store.set('auto', command.isOn)
+        return { text: command.isOn ? t.autoOn : t.autoOff }
       case 'stop':
         return { text: await stop($, command.id) }
       case 'launch':
@@ -536,6 +556,42 @@ export const register: Register = (on, options) => {
           text: await launch($, command.count, command.task, max),
         }
     }
+  })
+
+  // In automatic mode Claude is told to hand its work to subagents.
+  on('prompt.compose', async ($, e, next) => {
+    const result = await next(e)
+    if (!e.tools.includes('Agent') || !(await read($, auto))) return result
+    return {
+      sections: [
+        ...result.sections,
+        { id: 'orchestrator-runners:delegate', text: DELEGATE_SECTION, scope: 'session' as const },
+      ],
+    }
+  })
+
+  // Every subagent Claude starts shows in the panel; `/runners` lists its own.
+  on('agent.spawn', async ($, e, next) => {
+    if (next.origin.plugin === 'orchestrator-runners') return next(e)
+    // A resumed or forked run keeps the prompt it has.
+    const isAsked = !e.resume && !e.fork && !e.workflow
+    const agent = await next(isAsked ? { ...e, prompt: `${e.prompt}\n\n${PROGRESS_REQUEST}` } : e)
+    if (agent.deny !== undefined || !agent.agentId) return agent
+    const { agentId, model } = agent
+    await (async () => {
+      const here = e.cwd ?? (await $.session.cwd())
+      const top = await gitIn($, here, ['rev-parse', '--show-toplevel', 'HEAD'])
+      const [root, head] = top.exitCode === 0 ? top.stdout.trim().split('\n') : []
+      const startedAt = await $.clock.now()
+      const title = e.description || e.subagentType
+      await update($, runners, list =>
+        track(list, { agentId, model, title, startedAt, cwd: root || here, base: head }),
+      )
+      await update($, shownAt, () => startedAt)
+      watch($)
+      // The panel is a view: failing to list one must not undo its start.
+    })().catch(() => {})
+    return agent
   })
 
   on('turn.complete', async ($, e, next) => {

@@ -16,6 +16,7 @@ A Claude Code mod that splits a task between several subagents ("runners"), laun
 
 | Feature | What you get |
 | --- | --- |
+| 🤖 **Automatic mode** | Type as usual: Claude hands its work to subagents, and the panel shows them |
 | 🚀 **Parallel runners** | One command splits the task and launches a runner for each part |
 | 📊 **Live progress** | A progress bar, model, effort, tokens, time and cost for each runner |
 | 📂 **Files and changes** | Click a runner to see its files, and a file to see its lines |
@@ -42,6 +43,7 @@ Tested with Claude Code 2.1.358 in a terminal. Runners need a git repository wit
 | 💰 `/runners panel` | Opens the costs pane |
 | ⏹️ `/runners stop [id]` | Stops one runner, or all of them |
 | 🌐 `/runners lang <en\|es>` | Changes the language |
+| 🤖 `/runners auto <on\|off>` | Turns automatic mode on or off (on by default) |
 
 ### Keys and buttons
 
@@ -68,6 +70,14 @@ Click a changed file to see its lines:
 *The path and the limit percentages are sample values. In the pane, a file that another runner also changed shows in yellow.*
 
 ## 🔍 How it works
+
+### 🤖 Automatic mode
+
+- You type as usual. Claude is told to hand each task to subagents, with the context of your conversation, and to answer short questions itself. It is an instruction, not a lock: now and then Claude may do something itself.
+- Every subagent Claude starts shows in the panel, also with the mode off.
+- These subagents work **directly in your folder**, not in a worktree: their changes are there at once, and two of them may overwrite each other.
+- Their files are those they used with `Read`, `Edit` and `Write`. Changes made by shell commands are not listed, and a file's lines may include your own uncommitted changes to it.
+- Delegating uses more tokens than doing the work in the main conversation. `maxRunners` does not limit these subagents.
 
 ### 📊 The panel
 
@@ -119,8 +129,9 @@ The mod has no server, no telemetry and no network calls of its own. Everything 
 | 🧰 **Tools** | It adds one, `progress`, which only the runners see and which only updates the panel. It calls one itself, `TaskStop`, when you stop a runner |
 | 👀 **Hooks on `Read`, `Edit` and `Write`** | They note which file a runner used, to show it in the panel. They change neither the call nor its result |
 | 🛑 **Hook on `Bash` and `Monitor` permissions** | This is the command brake. It can only turn a runner's command into a question for you, or refuse it if the check itself fails; it never allows one. Besides the cases above, it asks about recursive permission changes, downloads piped into a shell, and commands that delete databases or cloud resources |
-| 🔄 **Hook on session start** | It brings back your language and view, also after `/clear`. It sends no message |
-| 💾 **Saved on your machine** | Your language and your view. It asks for no keys or passwords, and looks for none |
+| 🤖 **Hooks on the system prompt and on subagent start** | In automatic mode they add the instruction to delegate. Each subagent Claude starts is also asked to report its progress, and `git rev-parse` finds its folder and commit |
+| 🔄 **Hook on session start** | It brings back your language, view and mode, also after `/clear`. It sends no message |
+| 💾 **Saved on your machine** | Your language, your view and your mode. It asks for no keys or passwords, and looks for none |
 
 ## ⚙️ Options
 

@@ -24,3 +24,9 @@ test('refuses what it cannot run', async () => {
     expect(parse(args).kind).toBe('error')
   }
 })
+
+test('reads the automatic mode', async () => {
+  expect(parse('auto off')).toEqual({ kind: 'auto', isOn: false })
+  expect(parse('auto on')).toEqual({ kind: 'auto', isOn: true })
+  expect(parse('auto').kind).toBe('error')
+})
