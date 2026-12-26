@@ -26,6 +26,8 @@ export type Runner = {
   base?: string
   /** The runner's own git worktree; absent once it was removed. */
   worktree?: { name: string; path: string; vcs: string; branch?: string }
+  /** Its changes were brought to the person's folder. */
+  isBrought?: boolean
   /** The runner's final answer, or why it failed. */
   note?: string
 }
@@ -53,7 +55,7 @@ export type DiffLine = { kind: 'added' | 'removed' | 'same' | 'gap'; at?: number
 export type Diff = { id: number; path: string; lines?: DiffLine[] }
 
 /** What the panel shows: a page of the list, one runner's files, or one file's changes. */
-export type View = { page: number; open?: number; filePage: number; file?: string; linePage: number; expanded: number[]; treePage: number }
+export type View = { page: number; open?: number; filePage: number; file?: string; linePage: number; expanded: number[]; treePage: number; bring?: 'asking' | 'working'; refusal?: string }
 
 /** What had been spent at a time: the runners' tokens and cost, and each limit's percentage. */
 export type Sample = {

@@ -98,6 +98,7 @@ export const statusText = (t: Text, runners: readonly Runner[], now: number): st
         `   ${t.status[runner.status]} · ${facts(t, runner, now)}`,
       ]
       if (runner.worktree) lines.push(`   ${runner.worktree.path}`)
+      if (runner.isBrought) lines.push(`   ${t.brought}`)
       if (runner.note) lines.push(`   ${runner.note.split('\n')[0]}`)
       return lines.join('\n')
     })

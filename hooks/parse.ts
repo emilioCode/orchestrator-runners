@@ -6,6 +6,7 @@ export type RunnersCommand =
   | { kind: 'panel' }
   | { kind: 'language'; language: Language }
   | { kind: 'stop'; id?: number }
+  | { kind: 'bring'; id: number }
   | { kind: 'launch'; count: number; task: string }
   | { kind: 'error'; error: 'count' | 'zero' | 'task' | 'id' | 'language' }
 
@@ -30,6 +31,12 @@ export const parse = (args: string): RunnersCommand => {
     return Number.isInteger(id) && id > 0
       ? { kind: 'stop', id }
       : { kind: 'error', error: 'id' }
+  }
+
+  const bring = /^bring(?:\s+(\S+))?$/.exec(text)
+  if (bring) {
+    const id = Number(bring[1])
+    return Number.isInteger(id) && id > 0 ? { kind: 'bring', id } : { kind: 'error', error: 'id' }
   }
 
   const launch = /^(\d+)(?:\s+([\s\S]+))?$/.exec(text)

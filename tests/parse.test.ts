@@ -17,10 +17,11 @@ test('reads status, stop and help', async () => {
   expect(parse('lang es')).toEqual({ kind: 'language', language: 'es' })
   expect(parse('stop')).toEqual({ kind: 'stop' })
   expect(parse('stop 2')).toEqual({ kind: 'stop', id: 2 })
+  expect(parse('bring 2')).toEqual({ kind: 'bring', id: 2 })
 })
 
 test('refuses what it cannot run', async () => {
-  for (const args of ['0 task', '3', 'fix the login', '-2 task', 'stop two', 'stop 0', 'lang', 'lang fr']) {
+  for (const args of ['0 task', '3', 'fix the login', '-2 task', 'stop two', 'stop 0', 'bring', 'bring all', 'lang', 'lang fr']) {
     expect(parse(args).kind).toBe('error')
   }
 })

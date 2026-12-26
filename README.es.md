@@ -26,6 +26,7 @@ Comprobado con Claude Code 2.1.358 en terminal. Los runners necesitan un reposit
 | `/runners status` | Muestra estado, modelo, tokens, tiempo y costo estimado |
 | `/runners panel` | Abre el panel de costos |
 | `/runners stop [id]` | Detiene un runner, o todos |
+| `/runners bring <id>` | Trae a tu carpeta los cambios de un runner terminado, sin commit |
 | `/runners lang <en\|es>` | Cambia el idioma |
 
 ## Archivos de un runner
@@ -48,7 +49,8 @@ Haz clic en un archivo cambiado para ver sus líneas:
 - **Árbol** (tecla `v`) muestra los runners como ramas del orquestador, con el último archivo que cada uno leyó o escribió. `▸` despliega ahí los archivos de un runner. **Lista** vuelve a la vista anterior, y tu elección se recuerda.
 - Si dos runners cambian el mismo archivo, el panel y `status` lo avisan antes de que unas su trabajo.
 - Cada runner trabaja en su propio worktree de git, a partir de tu **último commit**: los cambios sin commit no se incluyen.
-- El mod no hace commit ni une nada a tu rama. Si un runner deja cambios, su worktree se conserva y `status` muestra la ruta; si no, se elimina.
+- **Traer cambios** (tecla `m`, en el panel de un runner terminado) copia sus cambios a tu carpeta después de que confirmes. Quedan sin commit, para que los revises con `git diff`. Trae todos o ninguno: si un archivo choca con el tuyo, no cambia nada y el panel dice cuál es. Los archivos de `.gitignore` no se traen.
+- El mod nunca hace commit, y no toca tu carpeta si no traes cambios. Si un runner deja cambios, su worktree se conserva y `status` muestra la ruta; si no, se elimina.
 - Los worktrees se crean en `.claude/worktrees/`. Agrega esa ruta a tu `.gitignore`.
 - **Costos** (tecla `c`) abre un panel con el costo de sesión, el **quemado de tokens** de los últimos 5 minutos y cuándo se reinicia cada límite. El panel principal avisa si el ritmo actual agota un límite antes de que se reinicie. Son estimados de Claude Code, no tu factura; los límites solo aparecen si Claude Code los informa.
 - Los textos salen en inglés por defecto. Cambia a español con el interruptor `EN | ES` del panel o con `/runners lang es`; la elección se recuerda.

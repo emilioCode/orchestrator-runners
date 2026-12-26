@@ -4,6 +4,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { Diff, Language, Lately, Layout, Runner, Spending, Touched, View } from '../types'
 import { dangerOf } from './brake'
 import { branches } from './branches'
+import { refusedFiles } from './bring'
 import { addSample, byModel, chart, paceOf, perMinute, spark, timeLeft } from './burn'
 import { readPatch, wrapLines } from './diff'
 import { MOST_FILES, conflicts, readDiff, readUntracked, tree, within } from './files'
@@ -214,6 +215,8 @@ const show = async ($: EngineInterface, what: Pick<View, 'open' | 'file'>) => {
     file: what.file,
     filePage: 0,
     linePage: 0,
+    bring: undefined,
+    refusal: undefined,
   }))
   await openPanel($)
   if (what.open !== undefined) await scan($, what.open)
@@ -257,6 +260,59 @@ const tidy = async ($: EngineInterface, id: number) => {
   if ('isReleased' in answer && answer.isReleased) {
     await patch($, id, { worktree: undefined })
   }
+}
+
+/**
+ * Applies a runner's changes to the person's folder: all of them or none, and
+ * never committed. The runner's copy stays as it is.
+ */
+const bring = async ($: EngineInterface, id: number): Promise<{ isBrought: boolean; text: string }> => {
+  const t = await texts($)
+  const no = (text: string) => ({ isBrought: false, text })
+  const runner = (await read($, runners)).find(one => one.id === id)
+  if (!runner) return no(t.noRunner(id))
+  if (isActive(runner)) return no(t.bringWait(id))
+  if (runner.isBrought) return no(t.bringTwice(id))
+  if (!runner.worktree) return no(t.bringNothing(id))
+  const copy = runner.worktree.path
+
+  const why = (stderr: string) => t.bringFailed(stderr.trim().split('\n')[0] || 'git')
+  const root = await gitIn($, await $.session.cwd(), ['rev-parse', '--show-toplevel'])
+  const own = await gitIn($, copy, ['rev-parse', '--absolute-git-dir'])
+  if (root.exitCode !== 0) return no(why(root.stderr))
+  if (own.exitCode !== 0) return no(why(own.stderr))
+  // An index of its own: the runner's stays as the runner left it.
+  const change = `${own.stdout.trim()}/orchestrator-runners.patch`
+  const env = { GIT_INDEX_FILE: `${own.stdout.trim()}/orchestrator-runners.index` }
+  const base = runner.base || 'HEAD'
+  for (const args of [
+    ['read-tree', base],
+    ['add', '--all', '--', '.'],
+    ['-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', 'diff', '--cached', '--binary', '--full-index', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', `--output=${change}`, base],
+  ]) {
+    const step = await $.process.run(['git', '--no-optional-locks', ...args], { cwd: copy, env, timeoutMs: 120_000 })
+    if (step.exitCode !== 0) return no(why(step.stderr))
+  }
+  const names = await $.process.run(
+    ['git', '--no-optional-locks', 'diff', '--cached', '--name-only', '--no-renames', '-z', base],
+    { cwd: copy, env },
+  )
+  const count = names.stdout.split('\0').filter(Boolean).length
+  if (count === 0) return no(t.bringNothing(id))
+
+  const applied = await $.process.run(['git', 'apply', '--whitespace=nowarn', change], {
+    cwd: root.stdout.trim(),
+    env: { LC_ALL: 'C' },
+    timeoutMs: 120_000,
+  })
+  if (applied.exitCode !== 0) {
+    const refused = refusedFiles(applied.stderr)
+    if (refused.length === 0) return no(why(applied.stderr))
+    const more = refused.length > 3 ? ` (+${refused.length - 3})` : ''
+    return no(t.bringClash(refused.slice(0, 3).join(', ') + more))
+  }
+  await patch($, id, { isBrought: true })
+  return { isBrought: true, text: t.broughtAll(id, count) }
 }
 
 const split = async (
@@ -531,6 +587,8 @@ export const register: Register = (on, options) => {
         return { text: (await texts($)).language }
       case 'stop':
         return { text: await stop($, command.id) }
+      case 'bring':
+        return { text: (await bring($, command.id)).text }
       case 'launch':
         return {
           text: await launch($, command.count, command.task, max),
@@ -1023,6 +1081,10 @@ export const register: Register = (on, options) => {
         : []
       // In a low pane the files matter more; `/runners status` shows the path too.
       const isPathShown = opened.worktree !== undefined && (!isTerminal || e.props.scroll.bodyRows >= 9)
+      const canBring =
+        !isActive(opened) && !opened.isBrought && opened.worktree !== undefined && (touched?.changes.length ?? 0) > 0
+      // In place of the progress, which has ended by then.
+      const hasWord = shown.bring !== undefined || opened.isBrought === true || shown.refusal !== undefined
       const taken = 3 + [note !== undefined, isNarrow, isPathShown].filter(Boolean).length
       const room = isTerminal ? e.props.scroll.bodyRows - taken : 20
       const lines = pageOf(all, shown.filePage, fitting(all.length, room, 40))
@@ -1036,6 +1098,14 @@ export const register: Register = (on, options) => {
               {opened.status === 'running' && (
                 <Button key={`stop-${opened.id}`} label={t.stop} onPress={() => stop($, opened.id)} />
               )}
+              {canBring && shown.bring === undefined && (
+                <Button
+                  key="bring"
+                  hotkey="m"
+                  label={t.bring}
+                  onPress={() => go({ bring: 'asking', refusal: undefined }, 'bring-no')}
+                />
+              )}
               {closeButton}
             </Box>
           </Box>
@@ -1045,7 +1115,33 @@ export const register: Register = (on, options) => {
               <Text color={COLOR[opened.status]}>{t.status[opened.status]}</Text>
             </Box>
           </Box>
-          <Box gap={1}>
+          {shown.bring === 'asking' && canBring && (
+            <Box gap={1}>
+              <Text bold>{t.bringAsk(touched?.changes.length ?? 0)}</Text>
+              <Button
+                key="bring-yes"
+                label={t.yes}
+                onPress={async () => {
+                  await go({ bring: 'working' }, 'close')
+                  const { isBrought, text } = await bring($, opened.id)
+                  await update($, view, one => ({
+                    ...one,
+                    bring: undefined,
+                    refusal: isBrought || one.open !== opened.id ? undefined : text,
+                  }))
+                }}
+              />
+              <Button key="bring-no" label={t.no} onPress={() => go({ bring: undefined }, 'bring')} />
+            </Box>
+          )}
+          {shown.bring === 'working' && <Text dimColor>{t.bringing}</Text>}
+          {opened.isBrought && <Text color="success">{t.brought}</Text>}
+          {shown.refusal !== undefined && (
+            <Text color="warning" wrap="wrap">
+              {shown.refusal}
+            </Text>
+          )}
+          {!hasWord && <Box gap={1}>
             <Text>{t.progress}</Text>
             <Box mono flexShrink={0}>
               <Text color={COLOR[opened.status]}>{'█'.repeat(filled(opened, BAR_COLUMNS))}</Text>
@@ -1063,7 +1159,7 @@ export const register: Register = (on, options) => {
                 {spark(opened.pace ?? [], PACE_COLUMNS).trimStart() || '–'}
               </Text>
             </Box>
-          </Box>
+          </Box>}
           {isPathShown && opened.worktree && (
             <Text dimColor wrap="truncate-start">
               {opened.worktree.path}

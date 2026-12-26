@@ -26,6 +26,7 @@ Tested with Claude Code 2.1.358 in a terminal. Runners need a git repository wit
 | `/runners status` | Shows status, model, tokens, time and estimated cost |
 | `/runners panel` | Opens the costs pane |
 | `/runners stop [id]` | Stops one runner, or all of them |
+| `/runners bring <id>` | Brings an ended runner's changes into your folder, not committed |
 | `/runners lang <en\|es>` | Changes the language |
 
 ## A runner's files
@@ -48,7 +49,8 @@ Click a changed file to see its lines:
 - **Tree** (key `v`) shows the runners as branches of the orchestrator, with the file each one last read or wrote. `▸` unfolds a runner's files there. **List** goes back, and your choice is remembered.
 - If two runners change the same file, the panel and `status` warn you before you merge their work.
 - Each runner works in its own git worktree, starting from your **last commit**: uncommitted changes are not included.
-- The mod never commits or merges anything into your branch. A worktree with changes is kept and `status` shows its path; one without changes is removed.
+- **Bring changes** (key `m`, in an ended runner's pane) copies its changes into your folder after you confirm. They stay uncommitted, so you review them with `git diff`. It brings all of them or none: if a file clashes with yours, nothing changes and the panel names the file. Files in `.gitignore` are left out.
+- The mod never commits anything, and never touches your folder unless you bring changes. A worktree with changes is kept and `status` shows its path; one without changes is removed.
 - Worktrees are created in `.claude/worktrees/`. Add that path to your `.gitignore`.
 - **Costs** (key `c`) opens a pane with the session cost, the **token burn** of the last 5 minutes, and when each limit resets. The panel warns you when the current pace would use up a limit before it resets. These are Claude Code's estimates, not your bill, and limits appear only when Claude Code reports them.
 - Texts are in English by default. Switch to Spanish with `EN | ES` in the panel or `/runners lang es`; the choice is remembered.

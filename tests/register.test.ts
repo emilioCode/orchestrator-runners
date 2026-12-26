@@ -22,6 +22,8 @@ const turnEnd = (agentId: string, answer: string) => ({
 
 type World = {
   parts?: number
+  /** What `git apply` says when it refuses. */
+  refusal?: string
   isDirty?: boolean
   isGit?: boolean
   denySpawn?: boolean
@@ -35,6 +37,9 @@ type World = {
 
 const answerGit = (world: World, argv: readonly string[], cwd = '') => {
   const copy = world.git?.[cwd]
+  if (argv.includes('--show-toplevel')) return '/repo\n'
+  if (argv.includes('--absolute-git-dir')) return `${cwd}/.git\n`
+  if (argv.includes('--name-only')) return 'src/a.ts\0src/new.ts\0'
   if (argv.includes('status')) return world.isDirty ? ' M a.ts\n' : ''
   if (argv.includes('--no-index')) return copy?.untracked ?? ''
   if (argv.includes('--no-color')) return copy?.patch ?? ''
@@ -46,7 +51,7 @@ const answerGit = (world: World, argv: readonly string[], cwd = '') => {
 
 /** Stands for the engine beneath the mod, and records what the mod asked of it. */
 const engine = (on: On, world: World = {}) => {
-  const seen = { spawned: [] as { prompt: string; cwd?: string }[], stopped: [] as string[], released: [] as string[], isolated: [] as string[], runners: [] as Runner[], version: 0, splits: 0, agents: [] as AgentInfo[], stored: [] as unknown[], opened: [] as string[] }
+  const seen = { spawned: [] as { prompt: string; cwd?: string }[], stopped: [] as string[], released: [] as string[], isolated: [] as string[], runners: [] as Runner[], version: 0, splits: 0, agents: [] as AgentInfo[], stored: [] as unknown[], opened: [] as string[], applied: [] as string[] }
   const clock = mock.clock(on, { now: 1000 })
   const usage = {
     startedAt: 0,
@@ -81,9 +86,9 @@ const engine = (on: On, world: World = {}) => {
   on('ui.close', () => ({ value: undefined }))
   on('process.run', (_, e) => ({
     value: {
-      exitCode: world.isGit === false ? 128 : 0,
+      exitCode: world.isGit === false ? 128 : e.argv.includes('apply') && seen.applied.push(e.init?.cwd ?? '') && world.refusal ? 1 : 0,
       stdout: answerGit(world, e.argv, e.init?.cwd),
-      stderr: '',
+      stderr: e.argv.includes('apply') ? (world.refusal ?? '') : '',
       isStdoutTruncated: false,
       isStderrTruncated: false,
     },
@@ -509,6 +514,46 @@ test('the brake can be turned off', { options: { brake: false } }, async ($, on)
   await launched($, seen, '2 tidy the code')
   const verdict = await $.tool.check({ tool: 'Bash', input: { command: 'rm -rf src' }, agentId: 'agent-2' } as never)
   expect(verdict.decision).toBe('allow')
+})
+
+const CHANGED = { diff: EDITED, others: 'src/new.ts\0', counts: 'src/new.ts\x0012\n' }
+
+test('brings the changes of an ended runner, once and after a yes', async ($, on) => {
+  const seen = engine(on, { keepsWork: true, git: { '/copies/copy-1': CHANGED } })
+  await launched($, seen, '2 tidy the code')
+  expect((await $.command.run(run('bring 1'))).text).toContain('still at work')
+  await $.turn.complete(turnEnd('agent-1', 'Done.'))
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await band.press({ key: 'open-1' })
+  await band.unmount()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'bring' })
+  expect(await ui.find({ type: 'Text', text: /^Bring 2 files into your folder\?$/ })).toBeDefined()
+  await ui.press({ key: 'bring-no' })
+  expect(seen.applied).toEqual([])
+  await ui.press({ key: 'bring' })
+  await ui.press({ key: 'bring-yes' })
+  expect(seen.applied).toEqual(['/repo'])
+  expect(await ui.find({ type: 'Text', text: /Changes in your folder, not committed/ })).toBeDefined()
+  expect(await ui.find({ key: 'bring' })).toBe(undefined)
+  expect((await $.command.run(run('bring 1'))).text).toContain('already brought')
+  expect(seen.applied.length).toBe(1)
+  await ui.unmount()
+})
+
+test('says which files clash, and can be tried again', async ($, on) => {
+  const seen = engine(on, {
+    keepsWork: true,
+    refusal: 'error: patch failed: src/a.ts:1\nerror: src/a.ts: patch does not apply\n',
+    git: { '/copies/copy-1': CHANGED },
+  })
+  await launched($, seen, '2 tidy the code')
+  await $.turn.complete(turnEnd('agent-1', 'Done.'))
+  for (let i = 0; i < 2; i += 1) {
+    expect((await $.command.run(run('bring 1'))).text).toBe('Nothing was brought: it clashes with your folder in src/a.ts')
+  }
+  expect(seen.runners[0]!.isBrought).toBe(undefined)
+  expect((await $.command.run(run('bring 9'))).text).toContain('no runner 9')
 })
 
 test('warns when two runners change the same file', async ($, on) => {
