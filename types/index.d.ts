@@ -93,6 +93,8 @@ declare module 'claude-code' {
       language: Language
       /** Whether Claude is told to hand its work to subagents. Kept in the store too. */
       auto: boolean
+      /** Whether the moving mark failed to draw, so that a still one stands in. */
+      isStill: boolean
       /** The name other sessions message this one by; empty while unknown. */
       sessionName: string
     }

@@ -20,10 +20,16 @@ export const dollars = (t: Text, usd: number): string =>
 export const modelName = (model: string): string =>
   model.replace(/^claude-/, '').replace(/-\d{8}$/, '')
 
-/** `claude-haiku-5-5` reads as `haiku`: the name alone, for a narrow column. */
-export const modelFamily = (model: string): string => {
+// The family, with its version before it (`3-5-haiku`) or after (`sonnet-5-6`); a date is no version.
+const MODEL = /(?:(\d{1,2})(?:-(\d{1,2}))?-)?([a-z]{3,})(?:-(\d{1,2})(?!\d)(?:-(\d{1,2})(?!\d))?)?/i
+
+/** `us.anthropic.claude-sonnet-5-6-v1:0` reads as `sonnet 5.6`: name and version, for a row. */
+export const modelShort = (model: string): string => {
   const name = model.replace(/^.*claude-/, '')
-  return name.match(/[a-z]{3,}/i)?.[0] ?? name
+  const found = name.match(MODEL)
+  if (!found) return name
+  const [, oldMajor, oldMinor, family, major = oldMajor, minor = oldMinor] = found
+  return [family, major && [major, minor].filter(Boolean).join('.')].filter(Boolean).join(' ')
 }
 
 /** An effort level in five columns or fewer. */

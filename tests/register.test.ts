@@ -292,8 +292,10 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     await $.command.run(run('status'))
 
     const ui = await $.ui.mount({ ...BAND, surface })
-    expect(await ui.find({ type: 'Text', text: /^ 40.2k  0:00 ~\$0.36$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^   900  0:00 <\$0.01$/ })).toBeDefined()
+    // At 70 columns a terminal has no room for the time in a row.
+    const time = surface === 'terminal' ? '' : '  0:00'
+    expect(await ui.find({ type: 'Text', text: new RegExp(`^ 40.2k${time} ~\\$0.36$`) })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: new RegExp(`^   900${time} <\\$0.01$`) })).toBeDefined()
     await ui.press({ key: 'stop-2' })
     expect(seen.stopped).toEqual(['agent-2'])
     await ui.unmount()
@@ -448,7 +450,7 @@ test('a runner opens to the files it read and changed, and back', async ($, on) 
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
   await band.press({ key: 'open-1' })
   // The list names each runner's model and effort, short.
-  expect(await band.find({ type: 'Text', text: /^opus\s+med\s*$/ })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /^opus 5.6\s+med\s*$/ })).toBeDefined()
   // The list stays, and the runner shows beside it.
   expect(await band.find({ key: 'open-2' })).toBeDefined()
   await band.unmount()
@@ -568,7 +570,7 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) test
   const ui = await $.ui.mount({ ...BAND, surface })
   await ui.press({ key: 'layout' })
   expect(seen.stored).toEqual(['tree'])
-  for (const text of [/^Orchestrator$/, /^haiku-5-5$/, /^last wrote src\/a.ts$/]) {
+  for (const text of [/^Orchestrator$/, /^haiku 5.5$/, /^last wrote src\/a.ts$/]) {
     expect(await ui.find({ type: 'Text', text })).toBeDefined()
   }
   await ui.press({ key: 'unfold-1' })
@@ -771,3 +773,155 @@ test('/runners clean says nothing was removed outside a repository', async ($, o
   on('session.root', () => ({ value: '/repo' }))
   expect((await $.command.run(run('clean'))).text).toContain('Nothing was removed')
 })
+
+/** The columns a drawing asks for, its texts whole. */
+const columnsOf = (node: Node | string): number => {
+  if (typeof node === 'string') return node.length
+  const inside = [node.children ?? node.props?.children]
+    .flat(9)
+    .filter((one): one is Node | string => typeof one === 'string' || (typeof one === 'object' && one !== null))
+  if (node.type === 'Button') {
+    const label = String(node.props?.label ?? '')
+    const length = label ? label.length : inside.reduce<number>((sum, one) => sum + columnsOf(one), 0)
+    return node.props?.plain ? length : length + 4
+  }
+  if (node.type === 'Client') return 1
+  if (typeof node.props?.width === 'number') return node.props.width
+  const widths = inside.map(columnsOf)
+  if (node.type !== 'Box') return widths.reduce((sum, one) => sum + one, 0)
+  const edges = (node.props?.borderStyle ? 2 : 0) + 2 * Number(node.props?.paddingX ?? 0)
+  if (node.props?.flexDirection === 'column') return edges + Math.max(0, ...widths)
+  const shown = widths.filter(Boolean)
+  const gap = Number(node.props?.gap ?? 0) * Math.max(0, shown.length - 1)
+  return edges + gap + shown.reduce((sum, one) => sum + one, 0)
+}
+
+/** The rows that open a runner, the innermost Box that holds each whole. */
+const runnerRows = (node: Node): Node[] => {
+  if (node.props?.justifyContent === 'space-between' && JSON.stringify(node).includes('"open-')) {
+    const below = childrenOf(node).flatMap(runnerRows)
+    if (below.length === 0) return [node]
+    return below
+  }
+  return childrenOf(node).flatMap(runnerRows)
+}
+
+/** Two runners at work, one long and dear enough to widen its time and cost. */
+const uneven = async ($: Engine, seen: ReturnType<typeof engine>) => {
+  await launched($, seen, '2 tidy the code')
+  seen.runners = seen.runners.map(one => ({
+    ...one,
+    title: 'x'.repeat(90),
+    startedAt: one.id === 1 ? 1000 - (559 * 60 + 30) * 1000 : one.startedAt,
+  }))
+  const sonnet = (id: number, usd: number) => ({ ...agent(id, 40_200, usd), model: 'claude-sonnet-5-6' })
+  seen.agents = [sonnet(1, 14.64), sonnet(2, 0.36)]
+  await $.command.run(run('status'))
+}
+
+const wide = (bodyColumns: number) => ({
+  ...BAND,
+  surface: 'terminal' as const,
+  props: { ...BAND.props, bodyColumns },
+})
+
+for (const layout of ['list', 'tree']) {
+  test(`aligns the columns by their widest text, in the ${layout}`, async ($, on) => {
+    const seen = engine(on)
+    await uneven($, seen)
+    const ui = await $.ui.mount(wide(120))
+    if (layout === 'tree') await ui.press({ key: 'layout' })
+    const figures = await ui.findAll({ type: 'Text', text: /^ 40\.2k +\d+:\d\d +~\$/ })
+    expect(figures.map(one => one.text)).toEqual([' 40.2k 559:30 ~$14.64', ' 40.2k   0:00  ~$0.36'])
+    const models = await ui.findAll({ type: 'Text', text: /^sonnet 5\.6 +med *$/ })
+    expect(models.length).toBe(2)
+    await ui.unmount()
+  })
+
+  test(`never draws a runner's row wider than the panel, in the ${layout}`, async ($, on) => {
+    const seen = engine(on)
+    await uneven($, seen)
+    const first = await $.ui.mount(wide(120))
+    if (layout === 'tree') await first.press({ key: 'layout' })
+    await first.unmount()
+    // Under 60 columns the tree was already too wide before this.
+    for (let bodyColumns = layout === 'tree' ? 70 : 50; bodyColumns <= 130; bodyColumns++) {
+      const ui = await $.ui.mount(wide(bodyColumns))
+      const rows = runnerRows((await ui.drawn()) as unknown as Node)
+      expect(rows.length).toBe(2)
+      // The frames take four columns each.
+      const isWithin = rows.every(row => columnsOf(row) <= bodyColumns - 8)
+      expect({ bodyColumns, isWithin }).toEqual({ bodyColumns, isWithin: true })
+      await ui.unmount()
+    }
+  })
+
+  test(`leaves the time out of every row when the titles would be too narrow, in the ${layout}`, async ($, on) => {
+    const seen = engine(on)
+    await uneven($, seen)
+    const first = await $.ui.mount(wide(85))
+    if (layout === 'tree') await first.press({ key: 'layout' })
+    expect((await first.findAll({ type: 'Text', text: /^ 40\.2k +~\$/ })).length).toBe(2)
+    expect(await first.find({ type: 'Text', text: /^ 40\.2k +\d+:\d\d/ })).toBe(undefined)
+    // The header keeps the total.
+    expect(await first.find({ type: 'Text', text: /559:30 · / })).toBeDefined()
+    await first.unmount()
+    const ui = await $.ui.mount(wide(112))
+    expect((await ui.findAll({ type: 'Text', text: /^ 40\.2k +\d+:\d\d +~\$/ })).length).toBe(2)
+    await ui.unmount()
+  })
+}
+
+test('shows the time while the title keeps thirty columns beside it', async ($, on) => {
+  const seen = engine(on)
+  await launched($, seen, '1 tidy the code')
+  seen.runners = seen.runners.map(one => ({ ...one, title: 'x'.repeat(90) }))
+  seen.agents = [{ ...agent(1, 40_200, 0.36), model: 'claude-sonnet-5-6' }]
+  await $.command.run(run('status'))
+  const at = async (bodyColumns: number) => {
+    const ui = await $.ui.mount(wide(bodyColumns))
+    const found = {
+      isTimed: (await ui.find({ type: 'Text', text: /^ 40\.2k +0:00 / })) !== undefined,
+      title: (await ui.find({ type: 'Text', text: /^1 x/ }))?.text.length,
+    }
+    await ui.unmount()
+    return found
+  }
+  expect(await at(97)).toEqual({ isTimed: true, title: 30 })
+  expect(await at(96)).toEqual({ isTimed: false, title: 35 })
+})
+
+test('the mark of a runner at work moves, and rests when asked or unseen', async ($, on) => {
+  const seen = engine(on)
+  await launched($, seen, '1 tidy the code')
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const shown = async () => JSON.stringify(await ui.drawn({ in: 'spin-1' }))
+  expect(await shown()).toContain('⠋')
+  await ui.advance(120)
+  expect(await shown()).toContain('⠙')
+  await ui.setWindowFocused(false)
+  await ui.advance(600)
+  expect(await shown()).toContain('⠙')
+  await ui.setWindowFocused(true)
+  await ui.setMotionReduced(true)
+  await ui.advance(600)
+  expect(await shown()).toContain('●')
+  await ui.unmount()
+})
+
+for (const [surface, isMoving] of [['terminal', true], ['desktop', true], ['vscode', false], ['mobile', false]] as const) {
+  test(`only a runner at work has a moving mark, on ${surface}`, async ($, on) => {
+    const seen = engine(on)
+    await launched($, seen, '2 tidy the code')
+    await $.turn.complete(turnEnd('agent-1', 'All tidy.'))
+    for (let turn = 0; turn < 2; turn++) {
+      const ui = await $.ui.mount({ ...BAND, surface })
+      expect((await ui.find({ key: 'spin-1' })) !== undefined).toBe(false)
+      expect((await ui.find({ key: 'spin-2' })) !== undefined).toBe(isMoving)
+      expect(await ui.find({ type: 'Text', text: /^✓$/ })).toBeDefined()
+      expect((await ui.find({ type: 'Text', text: /^●$/ })) !== undefined).toBe(!isMoving)
+      await ui.press({ key: 'layout' })
+      await ui.unmount()
+    }
+  })
+}

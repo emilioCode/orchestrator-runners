@@ -18,8 +18,8 @@ import {
   facts,
   inOrder,
   isActive,
-  modelFamily,
   modelName,
+  modelShort,
   shortEffort,
   pageOf,
   span,
@@ -67,6 +67,9 @@ const auto = atom({ plugin: 'orchestrator-runners', key: 'auto' } as const, true
 
 const sessionName = atom({ plugin: 'orchestrator-runners', key: 'sessionName' } as const, '')
 
+/** Set when the moving mark failed to draw: the rows keep a still one. */
+const isStill = atom({ plugin: 'orchestrator-runners', key: 'isStill' } as const, false)
+
 const layout = atom(
   { plugin: 'orchestrator-runners', key: 'layout' } as const,
   'list' as Layout,
@@ -100,14 +103,18 @@ const PAGE = 5
 const TREE_PAGE = 10
 /** Rows the tree needs, under the header, to show the orchestrator above the runners. */
 const ROOT_ROOM = 7
-const MODEL_COLUMNS = 6
 const EFFORT_COLUMNS = 5
+/** The narrowest the model, tokens, time and cost columns are; wider text widens its column. */
+const LEAST = { model: 6, tokens: 6, time: 5, usd: 6 }
+/** A row shows its time only while the title keeps this many columns beside it. */
+const TITLE_WITH_TIME = 30
 
 /** Rows a page takes: all when they fit, else one fewer, for the page buttons. */
 const fitting = (count: number, room: number, most: number) =>
   count <= Math.min(most, room) ? Math.max(1, count) : Math.max(1, Math.min(most, room - 1))
 const PACE_COLUMNS = 8
 const BAR_COLUMNS = 8
+const LEAST_TITLE = 4
 const PANE = 'orchestrator-runners'
 /** Each frame, the panel's and the runners', takes a row above and below, and two columns on each side. */
 const FRAME_ROWS = 2
@@ -782,10 +789,19 @@ export const register: Register = (on, options) => {
     return result
   })
 
+  on('ui.fault', async ($, e, next) => {
+    await update($, isStill, () => true)
+    return next(e)
+  })
+
   // The main panel: always above the prompt, with or without runners.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
-    const { Box, Button, Text } = $.ui.resolve(e)
+    const elements = $.ui.resolve(e)
+    const { Box, Button, Text } = elements
+    // Only the terminal and the desktop app draw a surface module.
+    const isDrawn = e.surface === 'terminal' || e.surface === 'desktop'
+    const Client = isDrawn && 'Client' in elements && !(await read($, isStill)) ? elements.Client : undefined
     const isTerminal = e.surface === 'terminal'
     const bordered = (content: RenderChildren) => (
       <Box flexDirection="column" borderStyle="round" borderColor={BLUE} paddingX={1}>
@@ -886,28 +902,62 @@ export const register: Register = (on, options) => {
       ...(sum.active > 0 ? limitWarnings(t, limits, readings, now) : []),
     ].filter(Boolean)
     const effortColumns = list.some(one => one.effort !== undefined) ? EFFORT_COLUMNS + 1 : 0
+    // As wide as their widest text, on every page, so that no row is pushed aside.
+    const widest = (least: number, text: (runner: Runner) => string) =>
+      Math.max(least, ...list.map(one => text(one).length))
+    const modelText = ({ model: name }: Runner) => (name === undefined ? '' : modelShort(name))
+    const tokensText = (runner: Runner) => (runner.tokens === undefined ? '' : tokens(t, runner.tokens))
+    const timeText = (runner: Runner) => elapsed((runner.endedAt ?? now) - runner.startedAt)
+    const usdText = (runner: Runner) => (runner.usd === undefined ? '' : dollars(t, runner.usd))
+    const modelColumns = widest(LEAST.model, modelText)
+    const tokensColumns = widest(LEAST.tokens, tokensText)
+    const timeColumns = widest(LEAST.time, timeText)
+    const usdColumns = widest(LEAST.usd, usdText)
     /** The model's short name and its effort; the opened runner shows them whole. */
-    const modelCell = ({ model: name, effort }: Runner) => (
+    const modelCell = (runner: Runner) => (
       <Box mono flexShrink={0}>
         <Text dimColor>
-          {(name === undefined ? '' : modelFamily(name)).slice(0, MODEL_COLUMNS).padEnd(MODEL_COLUMNS)}
+          {modelText(runner).padEnd(modelColumns)}
           {effortColumns > 0 &&
-            ` ${effort === undefined ? '' : shortEffort(effort)}`.padEnd(effortColumns)}
+            ` ${runner.effort === undefined ? '' : shortEffort(runner.effort)}`.padEnd(effortColumns)}
         </Text>
       </Box>
     )
     /** Tokens, time and cost, each in a column of its own. */
-    const figures = (words: Texts, runner: Runner, at: number) => (
-      <Box mono>
+    const figures = (runner: Runner, isTimed: boolean) => (
+      <Box mono flexShrink={0}>
         <Text>
           {[
-            (runner.tokens === undefined ? '' : tokens(words, runner.tokens)).padStart(6),
-            elapsed((runner.endedAt ?? at) - runner.startedAt).padStart(5),
-            (runner.usd === undefined ? '' : dollars(words, runner.usd)).padStart(6),
+            tokensText(runner).padStart(tokensColumns),
+            ...(isTimed ? [timeText(runner).padStart(timeColumns)] : []),
+            usdText(runner).padStart(usdColumns),
           ].join(' ')}
         </Text>
       </Box>
     )
+    /**
+     * The title's columns beside `others`, and whether the rows show their time: one
+     * answer for all of them. `spare` columns are left free while the title can give them.
+     */
+    const titled = (inside: number, others: number, spare: number) => {
+      const free = inside - others - tokensColumns - usdColumns - 1
+      const withTime = free - timeColumns - 1
+      // Only the terminal has its columns counted.
+      const isTimed = !isTerminal || withTime >= TITLE_WITH_TIME
+      const exact = isTimed ? withTime : free
+      return { isTimed, exact, columns: Math.max(1, exact, Math.min(12, exact + spare)) }
+    }
+    /** The mark of a runner's status; the one of a runner at work moves where it can. */
+    const mark = (runner: Runner) =>
+      Client && runner.status === 'running' ? (
+        <Box mono flexShrink={0} width={1}>
+          <Client key={`spin-${runner.id}`} module="./spinner.tsx" props={{ color: BLUE }} width={1} height={1} />
+        </Box>
+      ) : (
+        <Box flexShrink={0}>
+          <Text color={COLOR[runner.status]}>{t.status[runner.status].slice(0, 1)}</Text>
+        </Box>
+      )
 
     const rows = isTree ? branches(inOrder(list), await read($, files), shown.expanded) : []
     const [count, most] = isTree ? [rows.length, TREE_PAGE] : [list.length, PAGE]
@@ -992,7 +1042,8 @@ export const register: Register = (on, options) => {
         turned(shown.treePage),
         fitting(rows.length, room - (hasRoot ? 1 : 0), TREE_PAGE),
       )
-      const titleColumns = Math.max(12, inner - stopColumns - MODEL_COLUMNS - effortColumns - 31)
+      // The branch, the mark, the arrow and the gaps take twelve.
+      const { isTimed, columns: titleColumns } = titled(inner, stopColumns + modelColumns + effortColumns + 12, 4)
       return frame(
         <Box flexDirection="column">
           {head}
@@ -1001,7 +1052,7 @@ export const register: Register = (on, options) => {
               {hasRoot && (
                 <Box gap={1}>
                   <Text bold>{t.orchestrator}</Text>
-                  {model !== undefined && <Text dimColor>{modelName(model)}</Text>}
+                  {model !== undefined && <Text dimColor>{modelShort(model)}</Text>}
                 </Box>
               )}
               {paged.items.map(branch => {
@@ -1064,7 +1115,8 @@ export const register: Register = (on, options) => {
                   <Box justifyContent="space-between" gap={1}>
                     <Box>
                       {lines}
-                      <Text color={COLOR[runner.status]}>{t.status[runner.status].slice(0, 1)} </Text>
+                      {mark(runner)}
+                      <Text> </Text>
                       <Button
                         key={`unfold-${runner.id}`}
                         plain
@@ -1088,7 +1140,7 @@ export const register: Register = (on, options) => {
                     </Box>
                     <Box gap={1} flexShrink={0}>
                       {modelCell(runner)}
-                      {figures(t, runner, now)}
+                      {figures(runner, isTimed)}
                       <Box width={isTerminal ? stopColumns : undefined}>
                         {runner.status === 'running' && (
                           <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
@@ -1106,7 +1158,16 @@ export const register: Register = (on, options) => {
     }
 
     const paged = pageOf(inOrder(list), turned(shown.page), fitting(list.length, room, PAGE))
-    const titleColumns = Math.max(12, inner - stopColumns - barColumns - MODEL_COLUMNS - effortColumns - 29)
+    // The mark and the gaps take ten.
+    const rest = stopColumns + 10
+    const whole = titled(inner, rest + barColumns + modelColumns + effortColumns, 4)
+    // In a very narrow terminal the bar goes, then the model, so that no row overflows.
+    const isBarShown = whole.exact >= LEAST_TITLE
+    const isModelShown =
+      isBarShown || titled(inner, rest + modelColumns + effortColumns, 4).exact >= LEAST_TITLE
+    const { isTimed, columns: titleColumns } = isBarShown
+      ? whole
+      : titled(inner, rest + (isModelShown ? modelColumns + effortColumns : 0), 4)
     return frame(
       <Box flexDirection="column">
         {head}
@@ -1115,7 +1176,7 @@ export const register: Register = (on, options) => {
             {paged.items.map(runner => (
               <Box justifyContent="space-between" gap={1}>
                 <Box gap={1}>
-                  <Text color={COLOR[runner.status]}>{t.status[runner.status].slice(0, 1)}</Text>
+                  {mark(runner)}
                   <Button
                     key={`open-${runner.id}`}
                     plain
@@ -1125,9 +1186,9 @@ export const register: Register = (on, options) => {
                   </Button>
                 </Box>
                 <Box gap={1} flexShrink={0}>
-                  {modelCell(runner)}
-                  {bar(runner)}
-                  {figures(t, runner, now)}
+                  {isModelShown && modelCell(runner)}
+                  {isBarShown && bar(runner)}
+                  {figures(runner, isTimed)}
                   <Box width={isTerminal ? stopColumns : undefined}>
                     {runner.status === 'running' && (
                       <Button key={`stop-${runner.id}`} label={t.stop} onPress={() => stop($, runner.id)} />
