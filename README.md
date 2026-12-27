@@ -139,6 +139,8 @@ It cannot see another session or program working in a worktree that is not locke
 ### 🛑 Command brake
 
 - Claude Code asks you first, and says which runner it is, when a runner wants to run a shell command that deletes files for good, discards git work, publishes, runs as administrator or acts on the system, even if you had allowed `Bash`.
+- It asks **every time**, also for a command you just allowed, and a rule you save does not stop it. Claude Code tells a mod that a command was allowed, but not whether a person or another hook allowed it, so the brake remembers nothing.
+- Runners are asked to run simple commands, one per call, so that each question is about one thing.
 - Folders a build makes again, such as `node_modules` or `dist`, do not ask.
 - It catches what an agent plainly writes; **it is not a security barrier**, and a disguised command or a script file can get past it.
 - Runners inherit your session's permissions.
@@ -152,7 +154,7 @@ The mod has no server, no telemetry and no network calls of its own. Everything 
 | 🖥️ **Programs** | Only `git`. To find your last commit and read what each runner changed: `status`, `ls-files`, `rev-parse`, `diff` and `grep`. For `/runners clean` also `worktree list`, `symbolic-ref`, `rev-list` and `log`, and the only two that delete: `worktree remove` and `branch -d`. Claude Code creates each runner's worktree and removes it, at the mod's request, if it has no changes |
 | 📁 **Files** | For `/runners clean`, it asks Claude Code where each worktree's path really leads. It reads no file's contents |
 | 📤 **Sent to Claude to split the task** | Your task and the names of up to 400 files tracked by git, not their contents. With one runner there is no split and no such call |
-| 🤖 **Given to each runner** | Its part, your whole task, the titles of the other parts, the rules for working in its worktree, and how to report progress. From there it works as any Claude Code subagent: what it reads goes to Claude |
+| 🤖 **Given to each runner** | Its part, your whole task, the titles of the other parts, the rules for working in its worktree, to run simple commands one per call, and how to report progress. From there it works as any Claude Code subagent: what it reads goes to Claude |
 | 🧰 **Tools** | It adds one, `progress`, which only the runners see and which only updates the panel. It calls two itself: `TaskStop` when you stop a runner, and `ListAgents` to read the name of your session |
 | 👀 **Hooks on `Read`, `Edit` and `Write`** | They note which file a runner used, to show it in the panel. They change neither the call nor its result |
 | 🛑 **Hook on `Bash` and `Monitor` permissions** | This is the command brake. It can only turn a runner's command into a question for you, or refuse it if the check itself fails; it never allows one. Besides the cases above, it asks about recursive permission changes, downloads piped into a shell, and commands that delete databases or cloud resources |
@@ -166,7 +168,7 @@ The mod has no server, no telemetry and no network calls of its own. Everything 
 | Option | Default | What it does |
 | --- | --- | --- |
 | `maxRunners` | `10` | How many runners may work at once (1 to 32) |
-| `brake` | on | Asks before a runner's dangerous commands |
+| `brake` | on | Asks before a runner's dangerous commands, every time |
 
 Texts are in English by default. Switch to Spanish in the panel or with `/runners lang es`; the choice is remembered.
 
