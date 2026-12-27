@@ -22,6 +22,12 @@
       "title": "Ask before dangerous commands",
       "description": "Stop a runner's command that deletes files, discards git work, publishes or acts on the system until you allow it.",
       "default": true
+    },
+    "brakeRemember": {
+      "type": "boolean",
+      "title": "Remember what was allowed",
+      "description": "Once a runner's git push, gh pr create or gh pr edit is allowed, do not ask again for commands like it in this session. Everything else asks every time.",
+      "default": true
     }
   }
 }

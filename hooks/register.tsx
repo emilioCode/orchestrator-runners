@@ -30,6 +30,7 @@ import {
 } from './format'
 import { parse } from './parse'
 import { filled, PROGRESS_REQUEST, progressSpec, readProgress } from './progress'
+import { approvalOf, readRememberable } from './remember'
 import { readSessionName } from './session'
 import { SPLIT_SCHEMA, readParts, runnerPrompt, splitPrompt } from './split'
 import type { Part } from './split'
@@ -519,6 +520,24 @@ const limitWarnings = (
 const isDone = (result: { deny?: string; isError?: true }) =>
   result.deny === undefined && !result.isError
 
+/** What the approvals a command needs stand for; nothing when any of them is unclear. */
+const approvalsFor = async ($: EngineInterface, runner: Runner, line: string) => {
+  const cwd = runner.worktree?.path ?? runner.cwd
+  const found = readRememberable(line)
+  if (!found || !cwd) return undefined
+  const git = async (args: readonly string[]) => {
+    const { exitCode, stdout, isStdoutTruncated } = await gitIn($, cwd, args)
+    return exitCode === 0 && !isStdoutTruncated ? stdout : undefined
+  }
+  const keys: string[] = []
+  for (const one of found.needs) {
+    const key = await approvalOf(one, git)
+    if (key === undefined) return undefined
+    keys.push(key)
+  }
+  return { keys, session: await $.session.id(), alone: found.isAlone ? found.needs[0] : undefined }
+}
+
 /** Notes the file a runner just read or wrote; what it changes there, git tells. */
 const note = async (
   $: EngineInterface,
@@ -575,6 +594,19 @@ export const register: Register = (on, options) => {
   const max = Number(options.maxRunners ?? 10)
   /** The worktrees the engine just made for subagents about to start, by their id. */
   const copies = new Map<string, { path: string; revision?: string }>()
+  /**
+   * What was allowed in this session. Kept in these variables alone, so that
+   * a reload, a restart and a resumed session begin with nothing.
+   */
+  const allowed = new Set<string>()
+  let allowedIn: string | undefined
+  /** The brake's open questions that may be remembered, by the call's id. */
+  const asked = new Map<string, { command: string; key: string; session: string }>()
+  const forget = () => {
+    allowed.clear()
+    allowedIn = undefined
+    asked.clear()
+  }
 
   on('session.start', async ($, e, next) => {
     await recall($)
@@ -591,8 +623,15 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  // `/clear` and a resume end the session, though the process goes on.
+  on('session.end', (_, e, next) => {
+    forget()
+    return next(e)
+  })
+
   // `/clear` empties the state and fires no `session.start`.
   on('classic.SessionStart', async ($, e, next) => {
+    if (e.source !== 'compact') forget()
     const result = await next(e)
     if (e.source === 'clear') {
       await recall($)
@@ -771,17 +810,54 @@ export const register: Register = (on, options) => {
 
   // The brake: such a command of a runner is the person's to allow, in any mode.
   if (options.brake !== false) {
+    const isRemembering = options.brakeRemember !== false
     on('tool.check', { tool: /^(Bash|Monitor)$/ }, async ($, e, next) => {
       const verdict = await next(e)
       if (e.agentId === undefined || verdict.decision === 'deny') return verdict
-      const { command } = e.input as { command?: unknown }
+      const { command, dangerouslyDisableSandbox, run_in_background } = e.input as Record<string, unknown>
       const danger = typeof command === 'string' ? dangerOf(command) : undefined
-      if (!danger) return verdict
+      if (typeof command !== 'string' || !danger) return verdict
       const runner = (await read($, runners)).find(one => one.agentId === e.agentId)
       if (!runner) return verdict
+      const found = isRemembering && !dangerouslyDisableSandbox
+        // What cannot be told is asked, as any other danger.
+        ? await approvalsFor($, runner, command).catch(() => undefined)
+        : undefined
+      if (found && found.session === allowedIn && found.keys.every(key => allowed.has(key))) return verdict
       const t = await texts($)
-      return { decision: 'ask', reason: t.brake(runner.id, runner.title, t.dangers[danger]) }
+      const reason = t.brake(runner.id, runner.title, t.dangers[danger])
+      // How a command left in the background ends is not known here.
+      const isWaitedFor = e.tool === 'Bash' && !run_in_background
+      if (!found?.alone || !isWaitedFor || e.tool_use_id === undefined) return { decision: 'ask', reason }
+      asked.set(e.tool_use_id, { command, key: found.keys[0]!, session: found.session })
+      return { decision: 'ask', reason: `${reason}. ${t.brakeRemembers(found.alone)}` }
     }).catch(($, e, next) => (e.agentId === undefined ? next(e) : { decision: 'deny' }))
+
+    if (isRemembering) {
+      // It fires only for a call that was allowed, with the command as allowed.
+      on('tool.run', { tool: 'Bash' }, async ($, e, next) => {
+        const question = asked.get(e.tool_use_id)
+        asked.delete(e.tool_use_id)
+        const result = await next(e)
+        if (!question || !isDone(result) || e.command !== question.command || e.dangerouslyDisableSandbox) return result
+        const { interrupted, backgroundTaskId } = (result.result ?? {}) as Record<string, unknown>
+        if (interrupted || backgroundTaskId) return result
+        const session = await $.session.id()
+        if (session !== question.session) return result
+        if (allowedIn !== session) allowed.clear()
+        allowedIn = session
+        allowed.add(question.key)
+        return result
+      })
+      // A question refused, or left with no answer, ends with its call.
+      on('tool.call', { tool: 'Bash' }, async (_, e, next) => {
+        try {
+          return await next(e)
+        } finally {
+          asked.delete(e.tool_use_id)
+        }
+      })
+    }
   }
 
   on('ui.close', async ($, e, next) => {
