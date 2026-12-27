@@ -261,15 +261,14 @@ const judge = ({ words, isPiped }: Command, hasDownload: boolean, depth: number)
 }
 
 /**
- * The first thing in a shell line the person should decide on, or nothing.
+ * What each command in a shell line gives the person to decide on, in order.
  * It catches what an agent plainly writes, not a command disguised on purpose.
  */
-export const dangerOf = (line: string, depth = 0): Danger | undefined => {
+export const dangersOf = (line: string, depth = 0): Danger[] => {
   const commands = commandsOf(withoutTexts(line))
   const hasDownload = commands.some(one => one.words.some(word => /(^|\/)(curl|wget)$/.test(word)))
-  for (const command of commands) {
-    const danger = judge(command, hasDownload, depth)
-    if (danger) return danger
-  }
-  return undefined
+  return commands.map(command => judge(command, hasDownload, depth)).filter(danger => danger !== undefined)
 }
+
+/** The first of them, or nothing. */
+export const dangerOf = (line: string, depth = 0): Danger | undefined => dangersOf(line, depth)[0]

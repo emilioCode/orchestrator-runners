@@ -523,19 +523,19 @@ const isDone = (result: { deny?: string; isError?: true }) =>
 /** What the approvals a command needs stand for; nothing when any of them is unclear. */
 const approvalsFor = async ($: EngineInterface, runner: Runner, line: string) => {
   const cwd = runner.worktree?.path ?? runner.cwd
-  const found = readRememberable(line)
-  if (!found || !cwd) return undefined
+  const needs = readRememberable(line)
+  if (!needs || !cwd) return undefined
   const git = async (args: readonly string[]) => {
     const { exitCode, stdout, isStdoutTruncated } = await gitIn($, cwd, args)
-    return exitCode === 0 && !isStdoutTruncated ? stdout : undefined
+    return { exitCode: isStdoutTruncated ? -1 : exitCode, stdout }
   }
   const keys: string[] = []
-  for (const one of found.needs) {
+  for (const one of needs) {
     const key = await approvalOf(one, git)
     if (key === undefined) return undefined
     keys.push(key)
   }
-  return { keys, session: await $.session.id(), alone: found.isAlone ? found.needs[0] : undefined }
+  return { keys, session: await $.session.id(), only: needs.length === 1 ? needs[0] : undefined }
 }
 
 /** Notes the file a runner just read or wrote; what it changes there, git tells. */
@@ -828,9 +828,9 @@ export const register: Register = (on, options) => {
       const reason = t.brake(runner.id, runner.title, t.dangers[danger])
       // How a command left in the background ends is not known here.
       const isWaitedFor = e.tool === 'Bash' && !run_in_background
-      if (!found?.alone || !isWaitedFor || e.tool_use_id === undefined) return { decision: 'ask', reason }
+      if (!found?.only || !isWaitedFor || e.tool_use_id === undefined) return { decision: 'ask', reason }
       asked.set(e.tool_use_id, { command, key: found.keys[0]!, session: found.session })
-      return { decision: 'ask', reason: `${reason}. ${t.brakeRemembers(found.alone)}` }
+      return { decision: 'ask', reason: `${reason}. ${t.brakeRemembers(found.only)}` }
     }).catch(($, e, next) => (e.agentId === undefined ? next(e) : { decision: 'deny' }))
 
     if (isRemembering) {
