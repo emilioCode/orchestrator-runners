@@ -89,10 +89,13 @@ El panel muestra el nombre de su sesión. En otra sesión de Claude Code del mis
 
 🔵 trabajando · 🟢 listo · 🔴 falló
 
+En la lista y el árbol, un runner trabajando tiene una marca azul en movimiento (`⠋`) en la terminal y la app de escritorio, y un `●` fijo en los demás sitios o si pides menos movimiento. Al terminar muestra `✓`, `✗` o `■`.
+
 - Está siempre sobre el prompt, incluso antes de lanzar nada. Resume los runners, sus tokens, tiempo y costo, y tus límites de uso (5 horas y 7 días). Tiene un borde de color, los runners van en otro dentro, y arriba sale el nombre de la sesión. En una terminal baja los bordes se quitan para que quepan los runners.
 - Lista hasta cinco runners por página, menos en una terminal baja. Primero salen los fallos del último lanzamiento, luego los que trabajan y después los terminados.
 - La **barra de progreso** cuenta pasos, no tiempo: cada runner planifica sus pasos y avisa cuando termina uno, con una pequeña herramienta oculta en tu conversación principal. Si su parte es un solo archivo largo, la barra puede llenarse de golpe, y si no avisa, queda vacía hasta que termine. Los avisos gastan algunos tokens más.
-- Cada runner muestra su **modelo y su effort** (`low`, `med`, `high`, `xhigh`, `max`). El effort es el que llevó su última petición: aparece unos segundos después de arrancar, y queda vacío si el modelo no lo usa.
+- Cada fila muestra los tokens, el tiempo y el costo estimado del runner en columnas alineadas. En una terminal angosta el tiempo desaparece de todas las filas, para que los títulos conserven su espacio; el tiempo total de arriba y el runner abierto lo mantienen.
+- Cada runner muestra su **modelo, con su versión** (`sonnet 5.6`, `haiku 3.5`), **y su effort** (`low`, `med`, `high`, `xhigh`, `max`). El effort es el que llevó su última petición: aparece unos segundos después de arrancar, y queda vacío si el modelo no lo usa.
 - **Árbol** muestra los runners como ramas del orquestador, con el último archivo que cada uno leyó o escribió. `▸` despliega ahí los archivos de un runner.
 
 ### 🖱️ El panel de un runner
