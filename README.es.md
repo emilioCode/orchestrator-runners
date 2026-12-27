@@ -139,7 +139,14 @@ No puede ver a otra sesión o programa que trabaje en un worktree sin bloquear: 
 ### 🛑 Freno de comandos
 
 - Claude Code te pregunta antes, y dice qué runner es, cuando un runner quiere ejecutar un comando de consola que borra archivos de forma definitiva, descarta trabajo de git, publica, corre como administrador o actúa sobre el sistema, aunque hayas permitido `Bash`.
-- Pregunta **cada vez**, también por un comando que acabas de permitir, y una regla que guardes no lo evita. Claude Code le dice a un mod que un comando se permitió, pero no si lo permitió una persona u otro hook, así que el freno no recuerda nada.
+- **Recuerda tres comandos durante la sesión**: cuando un `git push`, `gh pr create` o `gh pr edit` se permite y termina sin error, los comandos iguales no vuelven a preguntar, para ningún runner. Cada uno de los tres se recuerda por separado, y la pregunta te avisa cuando es así.
+  - «Se permite» significa que Claude Code dejó ejecutar ese mismo comando tras la pregunta del freno. **Puede que no fueras tú**: también pueden contestar un hook de permisos tuyo, otro mod o el programa que aloja la sesión, y Claude Code no le dice al mod quién fue.
+  - Un push debe nombrar su remoto y su rama, como `git push origin mi-rama`, e ir al mismo remoto. Pregunta siempre si va a `main`, a `master` o a la rama principal del remoto, si fuerza, borra o envía etiquetas o varias ramas, o si la configuración de git pudiera llevarlo a otro sitio.
+  - El mod lee la rama principal del remoto en tu copia del repositorio. Si git no la conoce ahí, todos los push preguntan; `git remote set-head origin -a` la fija.
+  - `gh pr create` y `gh pr edit` vuelven a preguntar con `--repo`, con el texto en un archivo (`--body-file`) o en otro repositorio.
+  - **Todo lo demás pregunta cada vez**: borrar, descartar, `sudo`, fusionar o cerrar un PR, releases, paquetes, bases de datos, la nube. También una línea con variables, `$(…)`, tuberías, redirecciones o `cd`. Varios comandos en una línea se saltan la pregunta solo si cada uno está recordado o es inofensivo a su lado, y permitir una línea así no hace recordar nada.
+  - Se olvida al terminar la sesión, con `/clear`, al reanudar otra sesión y al recargar el mod. Nunca se guarda. El mod sigue sin permitir nada por su cuenta: tus reglas de Claude Code se aplican como siempre.
+  - Se apaga con `brakeRemember`.
 - A los runners se les pide usar comandos simples, uno por llamada, para que cada pregunta trate de una sola cosa.
 - Las carpetas que se regeneran al compilar, como `node_modules` o `dist`, no preguntan.
 - Detecta lo que un agente escribe a la vista; **no es una barrera de seguridad**, y un comando disfrazado o un archivo de script puede pasar.
@@ -151,13 +158,13 @@ El mod no tiene servidor, ni telemetría, ni conexiones de red propias. Todo pas
 
 | Qué | Detalle |
 | --- | --- |
-| 🖥️ **Programas** | Solo `git`. Para saber cuál es tu último commit y leer qué cambió cada runner: `status`, `ls-files`, `rev-parse`, `diff` y `grep`. Para `/runners clean`, además, `worktree list`, `symbolic-ref`, `rev-list` y `log`, y los dos únicos que borran: `worktree remove` y `branch -d`. Claude Code crea el worktree de cada runner y lo elimina, a petición del mod, si no tiene cambios |
+| 🖥️ **Programas** | Solo `git`. Para saber cuál es tu último commit y leer qué cambió cada runner: `status`, `ls-files`, `rev-parse`, `diff` y `grep`. Para el freno de comandos, adónde iría un push: `config`, `remote get-url`, `symbolic-ref` y `for-each-ref`, que solo leen. Para `/runners clean`, además, `worktree list`, `symbolic-ref`, `rev-list` y `log`, y los dos únicos que borran: `worktree remove` y `branch -d`. Claude Code crea el worktree de cada runner y lo elimina, a petición del mod, si no tiene cambios |
 | 📁 **Archivos** | Para `/runners clean`, pregunta a Claude Code adónde lleva de verdad la ruta de cada worktree. No lee el contenido de ningún archivo |
 | 📤 **Lo que se envía a Claude para dividir la tarea** | Tu tarea y los nombres de hasta 400 archivos registrados en git, no su contenido. Con un solo runner no hay división ni esa llamada |
 | 🤖 **Lo que recibe cada runner** | Su parte, tu tarea completa, los títulos de las otras partes, las reglas para trabajar en su worktree, que use comandos simples, uno por llamada, y cómo avisar de su progreso. Desde ahí trabaja como cualquier subagente de Claude Code: lo que lee va a Claude |
 | 🧰 **Herramientas** | Agrega una, `progress`, que solo ven los runners y solo actualiza el panel. Usa una por su cuenta, `TaskStop`, cuando detienes un runner. También llama a `ListAgents` para leer el nombre de tu sesión |
 | 👀 **Hooks en `Read`, `Edit` y `Write`** | Anotan qué archivo usó un runner, para mostrarlo en el panel. No cambian ni la llamada ni su resultado |
-| 🛑 **Hook en los permisos de `Bash` y `Monitor`** | Es el freno de comandos. Solo puede convertir el comando de un runner en una pregunta para ti, o rechazarlo si falla la propia comprobación; nunca permite uno. Además de los casos de arriba, pregunta por cambios de permisos recursivos, descargas que pasan directo a una consola y comandos que borran bases de datos o recursos en la nube |
+| 🛑 **Hook en los permisos de `Bash` y `Monitor`** | Es el freno de comandos. Solo puede convertir el comando de un runner en una pregunta para ti, o rechazarlo si falla la propia comprobación; nunca permite uno. También anota cuáles de sus preguntas acabaron en un comando ejecutado, para recordarlo durante la sesión. Además de los casos de arriba, pregunta por cambios de permisos recursivos, descargas que pasan directo a una consola y comandos que borran bases de datos o recursos en la nube |
 | 🤖 **Hooks en el prompt de sistema y al arrancar un subagente** | En modo automático añaden la instrucción de delegar. A cada subagente que Claude lanza se le pide además que informe su progreso; Claude Code dice en qué carpeta trabaja y `git rev-parse` encuentra su commit |
 | 🌿 **Hook al crear un worktree** | Anota el worktree que Claude Code crea para un subagente, para mostrar sus cambios. No cambia nada |
 | 🔄 **Hook al iniciar la sesión** | Recupera tu idioma, tu vista y tu modo, también después de `/clear`. No envía ningún mensaje |
@@ -168,7 +175,8 @@ El mod no tiene servidor, ni telemetría, ni conexiones de red propias. Todo pas
 | Opción | Por defecto | Qué hace |
 | --- | --- | --- |
 | `maxRunners` | `10` | Cuántos runners pueden trabajar a la vez (de 1 a 32) |
-| `brake` | activado | Pregunta antes de los comandos peligrosos de un runner, cada vez |
+| `brake` | activado | Pregunta antes de los comandos peligrosos de un runner |
+| `brakeRemember` | activado | No vuelve a preguntar en la sesión por un `git push`, `gh pr create` o `gh pr edit` igual a uno ya permitido. Apagada, pregunta cada vez |
 
 Los textos salen en inglés por defecto. Cambia a español en el panel o con `/runners lang es`; la elección se recuerda.
 

@@ -139,7 +139,14 @@ It cannot see another session or program working in a worktree that is not locke
 ### 🛑 Command brake
 
 - Claude Code asks you first, and says which runner it is, when a runner wants to run a shell command that deletes files for good, discards git work, publishes, runs as administrator or acts on the system, even if you had allowed `Bash`.
-- It asks **every time**, also for a command you just allowed, and a rule you save does not stop it. Claude Code tells a mod that a command was allowed, but not whether a person or another hook allowed it, so the brake remembers nothing.
+- **It remembers three commands for the session**: once a `git push`, `gh pr create` or `gh pr edit` is allowed and runs without an error, commands like it do not ask again, for any runner. Each of the three is remembered on its own, and the question tells you when that is so.
+  - "Allowed" means that Claude Code let that same command run after the brake's question. **It may not have been you**: a permission hook of yours, another mod or the program that hosts the session can answer too, and Claude Code does not tell the mod who did.
+  - A push must name its remote and its branch, such as `git push origin my-branch`, and go to the same remote. It always asks if it goes to `main`, `master` or the remote's main branch, if it forces, deletes, or sends tags or several branches, or if git's settings could take it elsewhere.
+  - The mod reads the remote's main branch from your copy of the repository. If git does not know it there, every push asks; `git remote set-head origin -a` sets it.
+  - `gh pr create` and `gh pr edit` ask again with `--repo`, with the text in a file (`--body-file`) or in another repository.
+  - **Everything else asks every time**: deleting, discarding, `sudo`, merging or closing a PR, releases, packages, databases, the cloud. So does a line with variables, `$(…)`, pipes, redirections or `cd`. Several commands in one line skip the question only if each one is remembered or harmless beside them, and allowing such a line remembers nothing.
+  - It is forgotten when the session ends, with `/clear`, when another session is resumed and when the mod reloads. It is never saved. The mod still allows nothing itself: your own rules in Claude Code apply as always.
+  - Turn it off with `brakeRemember`.
 - Runners are asked to run simple commands, one per call, so that each question is about one thing.
 - Folders a build makes again, such as `node_modules` or `dist`, do not ask.
 - It catches what an agent plainly writes; **it is not a security barrier**, and a disguised command or a script file can get past it.
@@ -151,13 +158,13 @@ The mod has no server, no telemetry and no network calls of its own. Everything 
 
 | What | Details |
 | --- | --- |
-| 🖥️ **Programs** | Only `git`. To find your last commit and read what each runner changed: `status`, `ls-files`, `rev-parse`, `diff` and `grep`. For `/runners clean` also `worktree list`, `symbolic-ref`, `rev-list` and `log`, and the only two that delete: `worktree remove` and `branch -d`. Claude Code creates each runner's worktree and removes it, at the mod's request, if it has no changes |
+| 🖥️ **Programs** | Only `git`. To find your last commit and read what each runner changed: `status`, `ls-files`, `rev-parse`, `diff` and `grep`. For the command brake, where a push would go: `config`, `remote get-url`, `symbolic-ref` and `for-each-ref`, which only read. For `/runners clean` also `worktree list`, `symbolic-ref`, `rev-list` and `log`, and the only two that delete: `worktree remove` and `branch -d`. Claude Code creates each runner's worktree and removes it, at the mod's request, if it has no changes |
 | 📁 **Files** | For `/runners clean`, it asks Claude Code where each worktree's path really leads. It reads no file's contents |
 | 📤 **Sent to Claude to split the task** | Your task and the names of up to 400 files tracked by git, not their contents. With one runner there is no split and no such call |
 | 🤖 **Given to each runner** | Its part, your whole task, the titles of the other parts, the rules for working in its worktree, to run simple commands one per call, and how to report progress. From there it works as any Claude Code subagent: what it reads goes to Claude |
 | 🧰 **Tools** | It adds one, `progress`, which only the runners see and which only updates the panel. It calls two itself: `TaskStop` when you stop a runner, and `ListAgents` to read the name of your session |
 | 👀 **Hooks on `Read`, `Edit` and `Write`** | They note which file a runner used, to show it in the panel. They change neither the call nor its result |
-| 🛑 **Hook on `Bash` and `Monitor` permissions** | This is the command brake. It can only turn a runner's command into a question for you, or refuse it if the check itself fails; it never allows one. Besides the cases above, it asks about recursive permission changes, downloads piped into a shell, and commands that delete databases or cloud resources |
+| 🛑 **Hook on `Bash` and `Monitor` permissions** | This is the command brake. It can only turn a runner's command into a question for you, or refuse it if the check itself fails; it never allows one. It also notes which of its questions ended in a command that ran, to remember it for the session. Besides the cases above, it asks about recursive permission changes, downloads piped into a shell, and commands that delete databases or cloud resources |
 | 🤖 **Hooks on the system prompt and on subagent start** | In automatic mode they add the instruction to delegate. Each subagent Claude starts is also asked to report its progress; Claude Code says which folder it works in, and `git rev-parse` finds its commit |
 | 🌿 **Hook on worktree creation** | It notes the worktree Claude Code makes for a subagent, to show its changes. It changes nothing |
 | 🔄 **Hook on session start** | It brings back your language, view and mode, also after `/clear`. It sends no message |
@@ -168,7 +175,8 @@ The mod has no server, no telemetry and no network calls of its own. Everything 
 | Option | Default | What it does |
 | --- | --- | --- |
 | `maxRunners` | `10` | How many runners may work at once (1 to 32) |
-| `brake` | on | Asks before a runner's dangerous commands, every time |
+| `brake` | on | Asks before a runner's dangerous commands |
+| `brakeRemember` | on | Does not ask again in the session for a `git push`, `gh pr create` or `gh pr edit` like one already allowed. Off, it asks every time |
 
 Texts are in English by default. Switch to Spanish in the panel or with `/runners lang es`; the choice is remembered.
 
