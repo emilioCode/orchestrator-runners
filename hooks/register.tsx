@@ -67,6 +67,9 @@ const auto = atom({ plugin: 'orchestrator-runners', key: 'auto' } as const, true
 
 const sessionName = atom({ plugin: 'orchestrator-runners', key: 'sessionName' } as const, '')
 
+/** Begins the key of each moving mark, by which a fault names it. */
+const SPINNER_KEY = 'spin-'
+
 /** Set when the moving mark failed to draw: the rows keep a still one. */
 const isStill = atom({ plugin: 'orchestrator-runners', key: 'isStill' } as const, false)
 
@@ -789,8 +792,9 @@ export const register: Register = (on, options) => {
     return result
   })
 
+  // Only the moving mark has a still one to stand in for it.
   on('ui.fault', async ($, e, next) => {
-    await update($, isStill, () => true)
+    if (e.element.startsWith(SPINNER_KEY)) await update($, isStill, () => true)
     return next(e)
   })
 
@@ -951,7 +955,7 @@ export const register: Register = (on, options) => {
     const mark = (runner: Runner) =>
       Client && runner.status === 'running' ? (
         <Box mono flexShrink={0} width={1}>
-          <Client key={`spin-${runner.id}`} module="./spinner.tsx" props={{ color: BLUE }} width={1} height={1} />
+          <Client key={`${SPINNER_KEY}${runner.id}`} module="./spinner.tsx" props={{ color: BLUE }} width={1} height={1} />
         </Box>
       ) : (
         <Box flexShrink={0}>
