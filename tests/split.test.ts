@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { readParts } from '../hooks/split'
+import { PLAIN_COMMANDS, readParts, runnerPrompt } from '../hooks/split'
 
 const reply = (deliverables: number, ...covers: number[][]) =>
   JSON.stringify({
@@ -11,6 +11,11 @@ const reply = (deliverables: number, ...covers: number[][]) =>
 test('reads parts that do the whole task, as many as runners or fewer', async () => {
   expect(readParts(reply(3, [0], [1], [2]), 3)?.length).toBe(3)
   expect(readParts(reply(3, [0, 2], [1]), 3)?.length).toBe(2)
+})
+
+test('tells a runner to run simple commands, one per call', async () => {
+  expect(PLAIN_COMMANDS).toContain('one per call')
+  expect(runnerPrompt('all', { title: 'a', prompt: 'b' }, [])).toContain(PLAIN_COMMANDS)
 })
 
 test('refuses parts that leave work out', async () => {
