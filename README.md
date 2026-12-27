@@ -68,7 +68,7 @@ Click a changed file to see its lines:
 
 ![The lines a runner added and removed in a file](docs/changes-en.png)
 
-*The limit percentages are sample values. In the pane, a file that another runner also changed shows in yellow.*
+*The path and the limit percentages are sample values. In the pane, a file that another runner also changed shows in yellow.*
 
 ## 🔍 How it works
 
