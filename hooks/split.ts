@@ -47,6 +47,10 @@ const isPart = (part: unknown): part is Part & { covers: number[] } => {
   )
 }
 
+/** So that a question about a command shows the person one plain thing to judge. */
+export const PLAIN_COMMANDS =
+  'Run simple shell commands, one per call: do not chain them with && or cd to another folder unless the work needs it.'
+
 /**
  * Reads the model's reply. Undefined when it is not a usable list of parts, or
  * when they leave a deliverable undone: launching those would silently drop work.
@@ -75,6 +79,7 @@ export const runnerPrompt = (task: string, part: Part, others: readonly Part[]):
       ? `Other agents are doing these parts, so leave them alone:\n${others.map(o => `- ${o.title}`).join('\n')}`
       : '',
     'You work in your own git worktree, the current directory. Edit files only inside it. Do not commit, push or switch branches: the person reviews your changes there.',
+    PLAIN_COMMANDS,
     'Finish with a short summary of what you changed.',
   ]
     .filter(Boolean)

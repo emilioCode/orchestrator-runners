@@ -1,4 +1,5 @@
 import type { Danger } from './brake'
+import type { Rememberable } from './remember'
 import type { Language, RunnerStatus } from '../types'
 
 const en = {
@@ -66,6 +67,10 @@ const en = {
   } as Record<Danger, string>,
   brake: (id: number, title: string, danger: string) =>
     `Runner ${id} (${title}) wants to run a command that ${danger}`,
+  brakeRemembers: (one: Rememberable) =>
+    `If it is allowed, commands like it will not ask again in this session, for any runner: ${
+      one.kind === 'git push' ? `git push to ${one.remote}, to any branch but the main one` : `${one.kind} in this repository`
+    }`,
   progress: 'Progress',
   burn: 'Burn',
   burnWindow: 'last 5 min',
@@ -203,6 +208,10 @@ const es: Text = {
     database: 'borra datos de una base de datos',
   },
   brake: (id, title, danger) => `El runner ${id} (${title}) quiere ejecutar un comando que ${danger}`,
+  brakeRemembers: one =>
+    `Si se permite, los comandos iguales no volverán a preguntar en esta sesión, para ningún runner: ${
+      one.kind === 'git push' ? `git push a ${one.remote}, a cualquier rama menos la principal` : `${one.kind} en este repositorio`
+    }`,
   progress: 'Progreso',
   burn: 'Quemado',
   burnWindow: 'últimos 5 min',
