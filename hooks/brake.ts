@@ -111,7 +111,7 @@ const hasFlag = (args: readonly string[], short: string, ...long: string[]) =>
 
 const git = (args: string[]): Danger | undefined => {
   let i = 0
-  while (args[i]?.startsWith('-')) i += ['-C', '-c', '--git-dir', '--work-tree'].includes(args[i]!) ? 2 : 1
+  while (args[i]?.startsWith('-')) i += ['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env'].includes(args[i]!) ? 2 : 1
   const [verb, ...rest] = args.slice(i)
   const [first] = rest
   switch (verb) {
@@ -236,9 +236,14 @@ const judge = ({ words, isPiped }: Command, hasDownload: boolean, depth: number)
       return second === 'prune' || (first === 'volume' && second === 'rm') ? 'deletes' : undefined
     case 'twine':
       return first === 'upload' ? 'publishes' : undefined
-    case 'gh':
-      if (second === 'delete') return 'remote'
-      return ['merge', 'create', 'close', 'edit'].includes(second ?? '') ? 'publishes' : undefined
+    case 'gh': {
+      // The repository may be named ahead of the verb.
+      const [, verb] = args.filter((arg, i) => !arg.startsWith('-') && !/^(-R|--repo)$/.test(args[i - 1] ?? ''))
+      if (verb === 'delete') return 'remote'
+      return ['merge', 'create', 'new', 'close', 'edit', 'upload', 'archive', 'rename', 'sync', 'fork'].includes(verb ?? '')
+        ? 'publishes'
+        : undefined
+    }
     case 'terraform':
     case 'tofu':
     case 'pulumi':
